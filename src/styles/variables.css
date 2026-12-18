@@ -1,0 +1,24 @@
+:root {
+  --forest: #18372b;
+  --forest-2: #224a3a;
+  --leaf: #668a45;
+  --leaf-dark: #4d6c33;
+  --paper: #f5f3eb;
+  --paper-2: #fbfaf5;
+  --amber: #d99a35;
+  --amber-dark: #8a5a0c;
+  --earth: #ded5c4;
+  --earth-2: #c9bea8;
+  --rust: #b94a3a;
+  --ink: #26342b;
+  --ink-soft: #55655a;
+  --ok: #3f7a3a;
+  --info: #2f6a8a;
+  --radius: 8px;
+  --radius-lg: 14px;
+  --shadow: 0 1px 2px rgba(24, 55, 43, 0.08), 0 4px 14px rgba(24, 55, 43, 0.06);
+  --font-body: 'Mukta', 'Noto Sans Devanagari', 'Noto Sans Kannada', 'Noto Sans Bengali', 'Nirmala UI', 'Nirmala UI', 'Mangal', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-display: 'Fraunces', 'Noto Serif Devanagari', 'Noto Serif Kannada', 'Noto Serif Bengali', 'Nirmala UI', 'Mangal', Georgia, serif;
+  --gutter: clamp(14px, 4vw, 28px);
+  --maxw: 1180px;
+}
