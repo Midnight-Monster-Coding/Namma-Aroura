@@ -13,7 +13,7 @@ service cloud.firestore {
     // ---------- helpers ----------
     function signedIn() { return request.auth != null; }
     function uid() { return request.auth.uid; }
-    function isAdmin() { return signedIn() && uid() in ['REPLACE_WITH_ADMIN_UID']; }
+    function isAdmin() { return signedIn() && uid() in ['6lUr865kzHYZH4TCvJ2TNgeG4z83']; }
     function profile() { return get(/databases/$(database)/documents/users/$(uid())).data; }
     function isApprovedProvider() {
       return signedIn()

@@ -10,7 +10,19 @@ import { getLanguage, type LanguageCode } from '../../i18n/languages/registry'
 import { AI_CONFIG, aiConfigured } from './aiConfig'
 import { AiError, QuotaGate, toAiError, withRetry, withTimeout } from './aiErrors'
 import { generateSpeech, type ModelAudioOut } from './geminiClient'
-import { sharedQuotaGate } from './interpreter'
+
+/** Speaking has its own quota gate: running out of TTS must not switch off Gemini speech recognition. */
+const ttsGate = new QuotaGate(() => Date.now(), AI_CONFIG.quotaCooldownMs, 'namma-aroura-gate-tts')
+
+/** Audio of fixed questions is kept on the device, so each one costs free-tier quota only once. */
+const STORE = 'namma-aroura-tts-v1'
+const storeUrl = (key: string) => `/__tts/${encodeURIComponent(key)}`
+async function readStore(key: string): Promise<Blob | null> {
+  try { const hit = await (await caches.open(STORE)).match(storeUrl(key)); return hit ? await hit.blob() : null } catch { return null }
+}
+async function writeStore(key: string, blob: Blob) {
+  try { await (await caches.open(STORE)).put(storeUrl(key), new Response(blob)) } catch { /* storage unavailable */ }
+}
 
 export type TtsReason = 'no_consent' | 'ai_off' | 'quota' | 'language_unsupported' | 'no_voice' | 'error' | 'empty'
 export type TtsOutcome =
@@ -46,6 +58,8 @@ interface Deps {
   play?: (url: string) => Promise<void>
   isConfigured?: () => boolean
   sleepFn?: (ms: number) => Promise<void>
+  /** use an installed voice for the language when there is one, to save Gemini quota */
+  preferDevice?: boolean
 }
 
 export class SpeechOutput {
@@ -54,29 +68,33 @@ export class SpeechOutput {
   private abort: AbortController | null = null
   /** set by the UI once the farmer agreed to Gemini processing */
   aiConsent = false
+  /** set when the server rejects this app (App Check / key): no more Gemini TTS requests until the next call */
+  rejected = false
   constructor(private browser: BrowserVoice, private deps: Deps = {}) {}
-  private get gate() { return this.deps.gate ?? sharedQuotaGate }
+  private get gate() { return this.deps.gate ?? ttsGate }
 
   /** Could this language be spoken right now by any provider? (used to decide what to tell the farmer) */
   canSpeak(l: LanguageCode): { gemini: boolean; browser: boolean } {
     return { gemini: this.geminiReady(l), browser: this.browser.canSpeak(l) }
   }
   private geminiReady(l: LanguageCode) {
-    return AI_CONFIG.ttsEnabled && (this.deps.isConfigured ?? aiConfigured)() && this.aiConsent && !this.gate.blocked && geminiCanSpeak(l)
+    return AI_CONFIG.ttsEnabled && (this.deps.isConfigured ?? aiConfigured)() && this.aiConsent && !this.rejected && !this.gate.blocked && geminiCanSpeak(l)
   }
 
   stop() { this.abort?.abort(); this.abort = null; this.browser.cancelSpeech(); if (this.audio) { this.audio.pause(); this.audio = null } }
 
-  async speak(text: string, lang: LanguageCode): Promise<TtsOutcome> {
+  async speak(text: string, lang: LanguageCode, keep = false): Promise<TtsOutcome> {
     const clean = text.trim().slice(0, AI_CONFIG.maxTtsChars)
     if (!clean) return { spoken: false, reason: 'empty' }
     this.stop()
     let reason: TtsReason = 'no_voice'
+    if (this.deps.preferDevice && this.browser.canSpeak(lang) && await this.browser.speak(clean, lang)) return { spoken: true, provider: 'browser' }
     if (this.geminiReady(lang)) {
-      try { const cached = await this.speakGemini(clean, lang); return { spoken: true, provider: 'gemini', cached } } catch (e) {
+      try { const cached = await this.speakGemini(clean, lang, keep); return { spoken: true, provider: 'gemini', cached } } catch (e) {
         const err = toAiError(e)
         if (err.kind === 'aborted') return { spoken: false, reason: 'error' }
         if (err.kind === 'quota') this.gate.trip()
+        if (err.kind === 'app_check') this.rejected = true
         reason = err.kind === 'quota' ? 'quota' : 'error'
       }
     } else if (!(this.deps.isConfigured ?? aiConfigured)() || !AI_CONFIG.ttsEnabled) reason = 'ai_off'
@@ -91,16 +109,27 @@ export class SpeechOutput {
     return { spoken: false, reason: reason === 'quota' || reason === 'error' || reason === 'language_unsupported' ? reason : 'no_voice' }
   }
 
-  private async speakGemini(text: string, lang: LanguageCode): Promise<boolean> {
+  private async speakGemini(text: string, lang: LanguageCode, keep: boolean): Promise<boolean> {
     const model = ttsModelFor(lang)
     const key = `${model}|${AI_CONFIG.ttsVoice}|${lang}|${text}`
     let url = this.cache.get(key)
-    const cached = !!url
+    let cached = !!url
     if (!url) {
-      this.abort = new AbortController()
-      const gen = this.deps.generate ?? generateSpeech
-      const out = await withRetry(() => withTimeout(gen({ text, model, voice: AI_CONFIG.ttsVoice, languageCode: getLanguage(lang).tts.gemini.locale, signal: this.abort?.signal }), AI_CONFIG.timeoutMs), { retries: 1, baseMs: AI_CONFIG.retryBaseMs, sleepFn: this.deps.sleepFn })
-      url = URL.createObjectURL(audioBlobFromModel(out))
+      let blob = keep ? await readStore(key) : null
+      cached = !!blob
+      if (!blob) {
+        this.abort = new AbortController()
+        const gen = this.deps.generate ?? generateSpeech
+        const request = (m: string) => withRetry(() => withTimeout(gen({ text, model: m, voice: AI_CONFIG.ttsVoice, languageCode: getLanguage(lang).tts.gemini.locale, signal: this.abort?.signal }), AI_CONFIG.timeoutMs), { retries: 1, baseMs: AI_CONFIG.retryBaseMs, sleepFn: this.deps.sleepFn })
+        // each model has its own quota: when one is used up, try the other once
+        const out = await request(model).catch((e) => {
+          if (toAiError(e).kind !== 'quota' || AI_CONFIG.ttsFullOnlyLanguages.includes(lang)) throw e
+          return request(model === AI_CONFIG.ttsModel ? AI_CONFIG.ttsFullModel : AI_CONFIG.ttsModel)
+        })
+        blob = audioBlobFromModel(out)
+        if (keep) await writeStore(key, blob)
+      }
+      url = URL.createObjectURL(blob)
       this.cache.set(key, url)
       if (this.cache.size > 40) { const first = this.cache.keys().next().value as string; URL.revokeObjectURL(this.cache.get(first)!); this.cache.delete(first) }
     }

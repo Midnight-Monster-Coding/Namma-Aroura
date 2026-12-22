@@ -30,7 +30,9 @@ export function toAiError(e: unknown): AiError {
   if (err?.name === 'NotFoundError' || err?.name === 'OverconstrainedError') return new AiError('mic_missing', msg, e)
   if (status === 429 || /quota|rate.?limit|RESOURCE_EXHAUSTED|too many requests/i.test(msg)) return new AiError('quota', msg, e)
   if (/app.?check|attestation|token.*(invalid|missing)/i.test(msg) || ((status === 401 || status === 403) && /check/i.test(msg))) return new AiError('app_check', msg, e)
-  if (status === 403 || status === 401 || /api-not-enabled|permission|API has not been used/i.test(msg + code)) return new AiError('unavailable', msg, e)
+  // 401 = the server rejected the caller (App Check / API key): retrying cannot help
+  if (status === 401) return new AiError('app_check', msg, e)
+  if (status === 403 || /api-not-enabled|permission|API has not been used/i.test(msg + code)) return new AiError('unavailable', msg, e)
   if (code.includes('fetch-error') || /network|failed to fetch|offline|load failed/i.test(msg)) return new AiError('network', msg, e)
   if (code.includes('parse-failed') || code.includes('response-error')) return new AiError('bad_response', msg, e)
   if (status >= 500) return new AiError('unavailable', msg, e)
@@ -62,8 +64,18 @@ export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
 /** Remembers quota exhaustion so we stop hammering the API for a while (and tell the farmer once). */
 export class QuotaGate {
   private until = 0
-  constructor(private now: () => number = () => Date.now(), private cooldownMs = 60_000) {}
-  trip() { this.until = this.now() + this.cooldownMs }
+  private strikes = 0
+  /** with a `key` the pause survives page reloads; repeated quota errors double it, up to 30 minutes */
+  constructor(private now: () => number = () => Date.now(), private cooldownMs = 60_000, private key?: string) {
+    try { const s = key ? JSON.parse(localStorage.getItem(key) ?? 'null') : null; if (s) { this.until = s.until; this.strikes = s.strikes } } catch { /* storage unavailable */ }
+  }
+  private save() { try { if (this.key) localStorage.setItem(this.key, JSON.stringify({ until: this.until, strikes: this.strikes })) } catch { /* storage unavailable */ } }
+  trip() {
+    if (this.blocked) return
+    if (this.now() - this.until > 3_600_000) this.strikes = 0
+    this.until = this.now() + Math.min(this.cooldownMs * 2 ** this.strikes++, 1_800_000)
+    this.save()
+  }
   get blocked() { return this.now() < this.until }
-  reset() { this.until = 0 }
+  reset() { this.until = 0; this.strikes = 0; this.save() }
 }

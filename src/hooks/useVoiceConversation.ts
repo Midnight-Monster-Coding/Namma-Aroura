@@ -14,9 +14,10 @@ import type { Village } from '../features/location/types'
 import { useSpeechSynthesis } from './useSpeechSynthesis'
 import { AudioRecorder, isRecorderSupported, pickMimeType } from '../features/ai/audioRecorder'
 import { geminiInterpreter, type SpeechInterpreter } from '../features/ai/interpreter'
-import { AiError, ERROR_KEY, toAiError, type AiErrorKind } from '../features/ai/aiErrors'
+import { AiError, ERROR_KEY, sleep, toAiError, type AiErrorKind } from '../features/ai/aiErrors'
 import { SpeechOutput, type TtsReason } from '../features/ai/tts'
 import { useI18n } from '../i18n/I18nProvider'
+import { getLanguage } from '../i18n/languages/registry'
 import type { TKey } from '../i18n/i18n'
 
 const STORE_KEY = 'namma-aroura-voice-session-v2'
@@ -38,7 +39,7 @@ export function useVoiceConversation(initialLanguage: Language = 'en-IN', deps: 
   const recorder = useMemo(() => new AudioRecorder(), [])
   const speechOut = useMemo(() => new SpeechOutput({
     speak: (text, lang) => adapter.speak(text, lang), cancelSpeech: () => adapter.cancelSpeech(), canSpeak: (l) => adapter.availability(l).exact,
-  }), [adapter])
+  }, { preferDevice: true }), [adapter])
 
   const [callState, setCallState] = useState<CallState>('idle')
   const [session, setSession] = useState<Session>(() => createSession(initialLanguage))
@@ -60,7 +61,6 @@ export function useVoiceConversation(initialLanguage: Language = 'en-IN', deps: 
   const [villages, setVillages] = useState<Village[] | null>(null)
   const [datasetError, setDatasetError] = useState(false)
   const [aiConsent, setAiConsent] = useState(false)
-  const [aiStopped, setAiStopped] = useState(false)
 
   const run = useRef(0)
   const stateRef = useRef<CallState>('idle')
@@ -70,6 +70,9 @@ export function useVoiceConversation(initialLanguage: Language = 'en-IN', deps: 
   /** the farmer's choice on the consent screen: false = "continue without microphone" (no recording of any kind) */
   const micOn = useRef(false)
   const silence = useRef(0)
+  const aiFails = useRef(0)
+  const netFails = useRef(0)
+  const micBlockedRef = useRef(false)
   const startedAt = useRef<number | null>(null)
   const requestId = useRef<string | null>(null)
   const speechSupport = useSpeechSynthesis(adapter, session.language)
@@ -81,10 +84,10 @@ export function useVoiceConversation(initialLanguage: Language = 'en-IN', deps: 
   /** Which speech-to-text path is usable right now for this step. Gemini is never used for the name step. */
   const sttMode = useCallback((s: Session = sessionRef.current): SttMode => {
     if (!micOn.current || s.step === 'farmerName') return 'none'
-    if (aiConsent && !aiOff.current && aiFieldFor(s.step) && interpreter.available() && isRecorderSupported() && pickMimeType()) return 'gemini'
+    if (!aiOff.current && aiFieldFor(s.step) && interpreter.available() && isRecorderSupported() && pickMimeType()) return 'gemini'
     if (recognitionSupported && browserSttLocale(s.language)) return 'browser'
     return 'none'
-  }, [aiConsent, interpreter, recognitionSupported])
+  }, [interpreter, recognitionSupported])
   const mode = sttMode(session)
 
   useEffect(() => { speechOut.aiConsent = aiConsent }, [aiConsent, speechOut])
@@ -101,74 +104,87 @@ export function useVoiceConversation(initialLanguage: Language = 'en-IN', deps: 
   const aiMessage = (k: AiErrorKind): string => t(ERROR_KEY[k], { language: t('lang.label') })
 
   /* ---------------- speaking ---------------- */
-  const speak = useCallback(async (text: string, lang: Language) => {
+  const speak = useCallback(async (text: string, lang: Language, keep = false) => {
     const spokenLang = promptLang(lang)
-    const out = await speechOut.speak(text, spokenLang)
+    const out = await speechOut.speak(text, spokenLang, keep)
     setVoiceIssue(out.spoken ? null : out.reason)
+    if (speechOut.rejected) aiOff.current = true // Gemini refused us: listen with the browser instead
     return out.spoken
   }, [speechOut])
 
   /* ---------------- browser speech recognition (fallback path) ---------------- */
-  const listenBrowser = useCallback(async (id: number) => {
+  /** Nobody spoke: ask once more, then keep listening quietly; end the call after several silent rounds. */
+  async function onSilence(id: number) {
+    silence.current += 1
+    if (silence.current >= 6) { hangUp(); return }
+    if (silence.current === 1) {
+      const nt = noInput(sessionRef.current)
+      remember(nt.session, nt.say); setMessages((m) => [...m, { who: 'agent', text: nt.say }])
+      await speakAndContinue(nt, id, false); return
+    }
+    setManualOpen(true)
+    await listen(sessionRef.current, id)
+  }
+
+  async function listen(s: Session, id: number) {
+    const m = sttMode(s)
+    if (micBlockedRef.current || m === 'none') { setManualOpen(true); return }
+    if (m === 'gemini') await listenGemini(id); else await listenBrowser(id)
+  }
+
+  async function listenBrowser(id: number) {
     const loc = browserSttLocale(sessionRef.current.language)
     if (!loc) { setManualOpen(true); return }
     setMicActive(true); setInterim(''); setError(null)
+    let text: string
     try {
-      const text = await adapter.listen(loc)
-      if (id !== run.current) return
-      setMicActive(false); setInterim(''); silence.current = 0
-      await handleText(text, id, false)
+      text = await adapter.listen(loc)
     } catch (e) {
       if (id !== run.current) return
       setMicActive(false); setInterim('')
       const code = e instanceof SpeechError ? e.code : 'unknown'
       if (code === 'aborted') return
-      if (code === 'no-speech' || code === 'timeout') {
-        silence.current += 1
-        const nt = noInput(sessionRef.current)
-        remember(nt.session, nt.say); setTurn(nt); setMessages((m) => [...m, { who: 'agent', text: nt.say }])
-        if (silence.current >= 2) { setManualOpen(true); go('CLARIFY'); setError(getPrompts(sessionRef.current.language).useButtons); await speak(nt.say, sessionRef.current.language); return }
-        await speakAndContinue(nt, id, false); return
+      if (code === 'no-speech' || code === 'timeout') { await onSilence(id); return }
+      if ((code === 'network' || code === 'unknown') && ++netFails.current < 3) {
+        await sleep(1000)
+        if (id === run.current) await listenBrowser(id)
+        return
       }
       setManualOpen(true); go('ERROR')
-      if (code === 'not-allowed') { setMicBlocked(true); setError(t('err.micDenied')) }
-      else if (code === 'language-not-supported') setError(t('err.sttLang', { language: sessionRef.current.language }))
+      if (code === 'not-allowed') { micBlockedRef.current = true; setMicBlocked(true); setError(t('err.micDenied')) }
+      else if (code === 'language-not-supported') setError(t('err.sttLang', { language: getLanguage(sessionRef.current.language).nativeName }))
       else if (code === 'network') setError(t('err.network'))
       else setError(t('err.transcribe'))
+      return
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [adapter, go, t])
+    if (id !== run.current) return
+    setMicActive(false); setInterim(''); netFails.current = 0
+    await handleText(text, id, false)
+  }
 
   /* ---------------- Gemini recording path ---------------- */
-  const handleAiError = useCallback((e: unknown) => {
+  /** AI failure: say nothing about it, ask the same question again and let the next listener take over. */
+  async function recover(e: unknown, id: number) {
     const err = toAiError(e)
     if (err.kind === 'aborted') return
-    setProcessing(false); setMicActive(false)
-    setError(aiMessage(err.kind)); setManualOpen(true)
-    if (err.kind === 'mic_denied') setMicBlocked(true)
-    if (HARD_AI_STOP.includes(err.kind)) { aiOff.current = true; setAiStopped(true) }
-    go('CLARIFY')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [go, t])
+    if (err.kind === 'mic_denied' || err.kind === 'mic_missing') {
+      if (err.kind === 'mic_denied') { micBlockedRef.current = true; setMicBlocked(true) }
+      setError(aiMessage(err.kind)); setManualOpen(true); go('CLARIFY'); return
+    }
+    if (err.kind === 'audio_empty') { await onSilence(id); return }
+    aiFails.current += 1
+    if (HARD_AI_STOP.includes(err.kind) || err.kind === 'audio_format' || aiFails.current >= 2) aiOff.current = true
+    await speakAndContinue(currentTurn(sessionRef.current), id, false)
+  }
 
-  const startRecording = useCallback(async () => {
-    const id = ++run.current
-    adapter.stop(); speechOut.stop(); setError(null); setHeard(null)
+  async function listenGemini(runId: number) {
+    setError(null)
     try {
-      recorder.onAutoStop = () => { void finishRecording(id) }
-      await recorder.start()
-      setMicActive(true); go('LISTEN')
-    } catch (e) { handleAiError(e) }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [adapter, speechOut, recorder, go, handleAiError])
-
-  const finishRecording = useCallback(async (id?: number) => {
-    const runId = id ?? run.current
-    if (!recorder.active) return
-    setMicActive(false); setProcessing(true); go('HEARD')
-    try {
-      const rec = await recorder.stop()
-      if (runId !== run.current) { setProcessing(false); return }
+      const rec = await recorder.listenOnce(() => { if (runId === run.current) setMicActive(true) })
+      if (runId !== run.current) return
+      setMicActive(false)
+      if (!rec) { await onSilence(runId); return }
+      setProcessing(true); go('HEARD')
       const s = sessionRef.current
       const field = aiFieldFor(s.step)
       if (!field) throw new AiError('unsupported_language')
@@ -176,35 +192,32 @@ export function useVoiceConversation(initialLanguage: Language = 'en-IN', deps: 
         field, language: s.language, question: (currentTurn(s).say || '').slice(0, 300), audio: rec,
         area: s.area ? { state: s.area.stateName, district: s.area.districtName, subDistrict: s.area.subDistrictName } : null,
       })
-      if (runId !== run.current) { setProcessing(false); return }
-      setProcessing(false); silence.current = 0
+      if (runId !== run.current) return
+      setProcessing(false); aiFails.current = 0
       setMessages((m) => [...m, { who: 'farmer', text: it.transcript || '…' }])
       const turn = answerInterpreted(s, it, new Date(), ctx())
       setHeard({ text: it.transcript, needsCheck: !!turn.needsCheck || turn.kind === 'retry', viaAi: true })
       if (turn.kind === 'retry') { setManualOpen(true); if (turn.session.attempts >= 1) setError(t('err.lowConfidence')) }
       await afterAnswer(turn, runId)
-    } catch (e) { handleAiError(e) }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [recorder, interpreter, go, handleAiError, t])
-
-  const cancelRecording = useCallback(() => { recorder.cancel(); setMicActive(false); setProcessing(false); go('CLARIFY') }, [recorder, go])
+    } catch (e) {
+      if (runId !== run.current) return
+      setMicActive(false); setProcessing(false)
+      await recover(e, runId)
+    }
+  }
 
   /* ---------------- conversation plumbing ---------------- */
-  const speakAndContinue = useCallback(async (t0: Turn, id: number, pushMessage = true) => {
-    setTurn(t0)
+  async function speakAndContinue(t0: Turn, id: number, pushMessage = true) {
+    setMicActive(false); setProcessing(false); setTurn(t0)
     if (pushMessage && t0.say) setMessages((m) => [...m, { who: 'agent', text: t0.say }])
     go('SPEAK')
-    await speak(t0.say, t0.session.language)
+    await speak(t0.say, t0.session.language, t0.kind === 'question')
     if (id !== run.current) return
     if (t0.kind === 'complete') return
     if (t0.offerManual) setManualOpen(true)
     if (t0.kind === 'confirm') go('CONFIRM'); else if (t0.kind === 'retry') go('CLARIFY'); else go('LISTEN')
-    const m = sttMode(t0.session)
-    if (m === 'gemini') return // wait for the farmer to press the microphone: we never record on our own
-    if (m === 'browser' && !micBlocked && silence.current < 2) await listenBrowser(id)
-    else if (m === 'none') setManualOpen(true)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [go, speak, sttMode, micBlocked, listenBrowser])
+    await listen(t0.session, id) // hands-free: the microphone opens by itself after each question
+  }
 
   async function doSubmit(id: number, s: Session) {
     go('SUBMIT'); setSubmitError(null); setMicActive(false); adapter.stop(); speechOut.stop(); recorder.cancel()
@@ -227,6 +240,7 @@ export function useVoiceConversation(initialLanguage: Language = 'en-IN', deps: 
 
   async function afterAnswer(t0: Turn, id: number) {
     if (t0.updated.length) requestId.current = null
+    silence.current = 0
     remember(t0.session, t0.say)
     if (t0.kind === 'ready') { setTurn(t0); await doSubmit(id, t0.session); return }
     await speakAndContinue(t0, id)
@@ -245,8 +259,8 @@ export function useVoiceConversation(initialLanguage: Language = 'en-IN', deps: 
 
   const begin = useCallback(async (language: Language, area: AreaCtx | null, consent: boolean, resume?: Session) => {
     const id = ++run.current
-    silence.current = 0; startedAt.current = null; aiOff.current = false; setAiStopped(false); setElapsed(0); setResult(null); setError(null); setSubmitError(null); setHeard(null); setVoiceIssue(null)
-    setManualOpen(false); setMessages([]); setAiConsent(consent); micOn.current = consent; speechOut.aiConsent = consent
+    silence.current = 0; aiFails.current = 0; netFails.current = 0; micBlockedRef.current = false; setMicBlocked(false); startedAt.current = null; aiOff.current = false; setElapsed(0); setResult(null); setError(null); setSubmitError(null); setHeard(null); setVoiceIssue(null)
+    setManualOpen(false); setMessages([]); setAiConsent(consent); micOn.current = consent; speechOut.aiConsent = consent; speechOut.rejected = false
     await Promise.all([adapter.loadVoices(), loadVillages(resume?.area ?? area)])
     if (stateRef.current !== 'consent') { stateRef.current = 'consent'; setCallState('consent') }
     go('ACCEPT')
@@ -259,28 +273,8 @@ export function useVoiceConversation(initialLanguage: Language = 'en-IN', deps: 
     await speakAndContinue(turn0, id)
   }, [adapter, go, loadVillages, speakAndContinue, speechOut, t])
 
-  /** Mic button: Gemini path toggles record/stop; browser path interrupts speech and listens. */
-  const micPress = useCallback(async () => {
-    const m = sttMode()
-    if (m === 'gemini') { if (recorder.active) await finishRecording(); else if (['speaking', 'listening', 'clarifying', 'confirming', 'error'].includes(stateRef.current)) await startRecording(); return }
-    if (m === 'browser') {
-      if (micActive) { adapter.stopListening(); return }
-      if (!['speaking', 'listening', 'clarifying', 'confirming', 'error'].includes(stateRef.current)) return
-      const id = ++run.current
-      adapter.stop(); speechOut.stop(); setMicBlocked(false); silence.current = 0; go('LISTEN')
-      await listenBrowser(id)
-    }
-  }, [sttMode, recorder, finishRecording, startRecording, micActive, adapter, speechOut, go, listenBrowser])
-
-  const replay = useCallback(async () => {
-    if (!turn) return
-    const id = ++run.current
-    adapter.stop(); speechOut.stop(); recorder.cancel(); setMicActive(false)
-    await speakAndContinue(currentTurn(sessionRef.current), id, false)
-  }, [adapter, speechOut, recorder, speakAndContinue, turn])
-
-  const pause = useCallback(() => { run.current++; adapter.stop(); speechOut.stop(); recorder.cancel(); setMicActive(false); setProcessing(false); setInterim(''); go('PAUSE') }, [adapter, speechOut, recorder, go])
-  const resume = useCallback(async () => { if (stateRef.current !== 'paused') return; const id = ++run.current; go('RESUME'); await speakAndContinue(currentTurn(sessionRef.current), id, false) }, [go, speakAndContinue])
+  /** The farmer is touching the screen or typing, so the silent-call timeout starts over. */
+  const keepAlive = useCallback(() => { silence.current = 0 }, [])
   const hangUp = useCallback(() => {
     if (stateRef.current === 'submitting') return // never abandon an in-flight save
     run.current++; adapter.stop(); speechOut.stop(); recorder.dispose(); setMicActive(false); setProcessing(false); setInterim('')
@@ -293,7 +287,7 @@ export function useVoiceConversation(initialLanguage: Language = 'en-IN', deps: 
     adapter.stop(); speechOut.stop(); recorder.cancel(); setMicActive(false)
     const t0 = setLanguage(sessionRef.current, language)
     remember(t0.session, t0.say)
-    if (!['idle', 'consent', 'ended', 'completed'].includes(stateRef.current)) await speakAndContinue(t0, id)
+    if (!['idle', 'consent', 'ended', 'completed', 'submitting', 'paused'].includes(stateRef.current)) await speakAndContinue(t0, id)
     else setSession(t0.session)
   }, [adapter, speechOut, recorder, speakAndContinue])
 
@@ -359,7 +353,7 @@ export function useVoiceConversation(initialLanguage: Language = 'en-IN', deps: 
 
   return {
     callState, session, turn, messages, interim, micActive, processing, notice, error, submitError, manualOpen, setManualOpen, micBlocked,
-    elapsed, result, saved, speechSupport, recognitionSupported, heard, setHeard, voiceIssue, villages, datasetError, aiConsent, aiStopped, sttMode: mode, speechOut,
-    openConsent, decline, begin, micPress, cancelRecording, replay, pause, resume, hangUp, switchLanguage, submitText, choose, pickVillage, pickUnlisted, edit, confirmSubmit, startFresh,
+    elapsed, result, saved, speechSupport, recognitionSupported, heard, setHeard, voiceIssue, villages, datasetError, aiConsent, sttMode: mode, speechOut,
+    openConsent, decline, begin, keepAlive, hangUp, switchLanguage, submitText, choose, pickVillage, pickUnlisted, edit, confirmSubmit, startFresh,
   }
 }

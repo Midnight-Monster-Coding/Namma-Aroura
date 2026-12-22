@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import { Play, RotateCcw } from 'lucide-react'
 import { useVoiceConversation } from '../hooks/useVoiceConversation'
@@ -8,10 +9,14 @@ import { isCallActive } from '../features/voice/VoiceRequestMachine'
 import { useI18n } from '../i18n/I18nProvider'
 
 export default function VoiceRequestPage() {
-  const { lang, t } = useI18n()
+  const { lang, setLang, t } = useI18n()
   const v = useVoiceConversation(lang)
   const { callState: st, session } = v
   const pre = st === 'idle' || st === 'consent'
+  // changing the language in the top bar during a call also changes the call
+  useEffect(() => {
+    if (isCallActive(st) && st !== 'submitting' && session.language !== lang) void v.switchLanguage(lang)
+  }, [lang]) // eslint-disable-line react-hooks/exhaustive-deps
   const canEdit = isCallActive(st) && st !== 'submitting' && st !== 'paused'
 
   return (
@@ -29,7 +34,7 @@ export default function VoiceRequestPage() {
                 <h2>Continue your earlier call?</h2>
                 <p>You were in the middle of a request ({v.saved.session.completed.length} answers saved in this browser tab). Nothing was submitted.</p>
                 <div className="row">
-                  <button className="btn amber" onClick={() => v.begin(v.saved!.session.language, v.saved!.session.area, false, v.saved!.session)}><Play size={18} /> Resume</button>
+                  <button className="btn amber" onClick={() => { setLang(v.saved!.session.language); v.begin(v.saved!.session.language, v.saved!.session.area, false, v.saved!.session) }}><Play size={18} /> Resume</button>
                   <button className="btn secondary" onClick={v.startFresh}><RotateCcw size={18} /> Start over</button>
                 </div>
               </div>

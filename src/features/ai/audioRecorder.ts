@@ -26,9 +26,53 @@ export class AudioRecorder {
   private stopTimer: ReturnType<typeof setTimeout> | null = null
   private done: Promise<Recording> | null = null
   private cancelled = false
+  private gen = 0
   onAutoStop: (() => void) | null = null
 
   get active() { return this.rec?.state === 'recording' }
+
+  /**
+   * Hands-free: record one answer, stopping after a short silence.
+   * Resolves null when nobody spoke (nothing is kept or sent).
+   */
+  async listenOnce(onStart?: () => void, noSpeechMs = 9000, silenceMs = 1400): Promise<Recording | null> {
+    const Ctx: typeof AudioContext | undefined = window.AudioContext ?? (window as any).webkitAudioContext
+    if (!Ctx) throw new AiError('audio_format', 'AudioContext unavailable')
+    await this.start()
+    const done = this.done!
+    const stream = this.stream!
+    const ctx = new Ctx()
+    let timer: ReturnType<typeof setInterval> | undefined
+    let silent = false
+    try {
+      await Promise.race([ctx.resume().catch(() => {}), new Promise((r) => setTimeout(r, 500))])
+      if (ctx.state !== 'running') { this.cancel(); throw new AiError('audio_format', 'audio level meter blocked') }
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = 1024
+      ctx.createMediaStreamSource(stream).connect(analyser)
+      const buf = new Float32Array(analyser.fftSize)
+      const begun = Date.now()
+      let floor = 0.02, voiced = 0, lastVoice = 0
+      onStart?.()
+      timer = setInterval(() => {
+        if (!this.active) return
+        analyser.getFloatTimeDomainData(buf)
+        const rms = Math.sqrt(buf.reduce((s, x) => s + x * x, 0) / buf.length)
+        floor = Math.min(floor, Math.max(rms, 0.003))
+        const now = Date.now()
+        if (rms > Math.min(0.06, Math.max(0.015, floor * 3))) { voiced++; lastVoice = now }
+        if (voiced >= 3) { if (now - lastVoice >= silenceMs) this.stopSilently() }
+        else if (now - begun >= noSpeechMs) { silent = true; this.cancel() }
+      }, 100)
+      return await done
+    } catch (e) {
+      if (silent) return null
+      throw e
+    } finally {
+      clearInterval(timer)
+      void ctx.close().catch(() => {})
+    }
+  }
 
   async start(): Promise<void> {
     if (!isRecorderSupported()) throw new AiError('audio_format', 'MediaRecorder unavailable')
@@ -36,7 +80,9 @@ export class AudioRecorder {
     if (!mime) throw new AiError('audio_format', 'No supported audio MIME type')
     this.dispose()
     this.cancelled = false
+    const gen = this.gen
     try { this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } }) } catch (e) { throw toAiError(e) }
+    if (gen !== this.gen) { this.release(); throw new AiError('aborted') } // cancelled while the mic was opening
     this.chunks = []
     const rec = new MediaRecorder(this.stream, { mimeType: mime, audioBitsPerSecond: 32_000 })
     this.rec = rec
@@ -68,7 +114,7 @@ export class AudioRecorder {
     return this.done
   }
   /** Stop and throw everything away. */
-  cancel() { this.cancelled = true; this.stopSilently(); this.release() }
+  cancel() { this.gen++; this.cancelled = true; this.stopSilently(); this.release() }
   dispose() { this.cancel(); this.chunks = []; this.done = null }
 
   private release() {

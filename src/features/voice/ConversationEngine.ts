@@ -157,7 +157,8 @@ export function noInput(session: Session): Turn {
   const s = clone(session)
   s.attempts += 1
   const P = getPrompts(s.language)
-  const say = [P.noInput, s.attempts >= 2 ? P.useButtons : ''].filter(Boolean).join(' ')
+  // keep the question on screen: the farmer has to know what is still being asked
+  const say = [P.noInput, s.attempts >= 2 ? P.useButtons : '', currentTurn(s).say].filter(Boolean).join(' ')
   return makeTurn(s, say, 'retry')
 }
 

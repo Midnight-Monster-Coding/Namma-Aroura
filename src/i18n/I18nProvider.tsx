@@ -1,12 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { loadDictionary, translate, sanitizeLanguage, htmlLang, dirOf, type TKey } from './i18n'
 import { DEFAULT_LANGUAGE, type LanguageCode } from './languages/registry'
+import { hasPrompts } from '../features/voice/SpeechPrompts'
 
 const KEY = 'namma-aroura-ui-lang'
 interface Ctx { lang: LanguageCode; setLang: (l: LanguageCode) => void; t: (k: TKey, p?: Record<string, string | number>) => string; ready: boolean }
 const I18nCtx = createContext<Ctx>({ lang: DEFAULT_LANGUAGE, setLang: () => {}, t: (k, p) => translate(DEFAULT_LANGUAGE, k, p), ready: true })
 
-const readStored = (): LanguageCode => { try { return sanitizeLanguage(localStorage.getItem(KEY)) } catch { return DEFAULT_LANGUAGE } }
+// a previously saved language that is no longer offered falls back to English
+const readStored = (): LanguageCode => { try { const l = sanitizeLanguage(localStorage.getItem(KEY)); return hasPrompts(l) ? l : DEFAULT_LANGUAGE } catch { return DEFAULT_LANGUAGE } }
 
 export function I18nProvider({ children, initial }: { children: ReactNode; initial?: LanguageCode }) {
   const [lang, setLangState] = useState<LanguageCode>(initial ?? readStored())

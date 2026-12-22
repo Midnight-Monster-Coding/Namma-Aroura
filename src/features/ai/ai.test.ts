@@ -181,7 +181,7 @@ describe('SpeechOutput: Gemini TTS -> exact browser voice -> visible text, never
     const gen = vi.fn().mockRejectedValue(new Error('[429] quota')); const { v, spoken } = voice(['hi-IN']); const d = deps(gen as never)
     const out = new SpeechOutput(v, d); out.aiConsent = true
     expect(await out.speak('प्रश्न', 'hi-IN')).toEqual({ spoken: true, provider: 'browser' }); expect(spoken).toHaveLength(1)
-    await out.speak('दूसरा', 'hi-IN'); expect(gen).toHaveBeenCalledTimes(1)
+    await out.speak('दूसरा', 'hi-IN'); expect(gen).toHaveBeenCalledTimes(2) // both TTS models, then the gate closes
   })
   it('Sindhi uses the full TTS model because the Lite model does not list it', () => {
     expect(ttsModelFor('sd-IN')).toBe(AI_CONFIG.ttsFullModel); expect(ttsModelFor('hi-IN')).toBe(AI_CONFIG.ttsModel)

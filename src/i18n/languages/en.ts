@@ -35,7 +35,7 @@ export const en = {
   // ----- consent
   'consent.title': 'Before we start',
   'consent.p1': 'This is a browser call prototype. No real telephone call takes place.',
-  'consent.p2': 'When you press the microphone, your short answer is recorded and sent to Google’s Gemini AI service to turn it into text. Nothing is recorded while you are not answering.',
+  'consent.p2': 'During the call the microphone turns on by itself after each question, and the screen shows when. Your answer is turned into text by Google’s Gemini AI or by your browser’s speech service. The red button ends the call and turns the microphone off.',
   'consent.p3': 'The audio is not stored by Namma Aroura. This service is used on a free tier, and Google may use content sent through a free tier to improve its products. Do not say anything private.',
   'consent.p4': 'Your name, phone number and account details are never sent to Gemini. Only the request you confirm is saved and shown to service providers.',
   'consent.p5': 'You do not have to use the microphone. You can answer with large buttons or by typing, or fill the form.',

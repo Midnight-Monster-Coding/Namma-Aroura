@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
-import { Bot, CheckCircle2, Mic, MicOff, Pause, Play, PhoneOff, RotateCcw, Send, Volume2, Keyboard, X, Pencil, ListChecks } from 'lucide-react'
+import { Bot, CheckCircle2, Mic, MicOff, Play, PhoneOff, RotateCcw, Send, Keyboard, X, Pencil, ListChecks } from 'lucide-react'
 import type { useVoiceConversation } from '../../hooks/useVoiceConversation'
 import { isCallActive, type CallState } from '../../features/voice/VoiceRequestMachine'
 import { COLLECT_ORDER } from '../../features/voice/ConversationFlow'
@@ -25,11 +25,13 @@ const STATE_KEY: Record<CallState, TKey> = {
 }
 
 export function CallScreen({ v }: { v: Voice }) {
-  const { t, lang: uiLang } = useI18n()
+  const { t, lang: uiLang, setLang } = useI18n()
   const [text, setText] = useState('')
   const [pickList, setPickList] = useState(false)
   const [unlisted, setUnlisted] = useState('')
   const { callState: st, turn, session } = v
+  // the screen and the call always use the same language
+  const changeLanguage = (l: typeof session.language) => { setLang(l); v.switchLanguage(l) }
   const active = isCallActive(st)
   const paused = st === 'paused'
   const confirming = session.step === 'confirm' && (st === 'confirming' || st === 'listening' || st === 'clarifying' || st === 'speaking')
@@ -40,15 +42,14 @@ export function CallScreen({ v }: { v: Voice }) {
   const stepNo = COLLECT_ORDER.filter((s) => session.completed.includes(s)).length
   const villageStep = session.step === 'village' || session.step === 'villagePick' || session.step === 'villageConfirm'
   const lg = getLanguage(session.language)
-  const busy = st === 'submitting' || v.processing
-  const stateText = v.processing ? t('call.state.processing') : v.micActive ? t(v.sttMode === 'gemini' ? 'call.state.recording' : 'call.state.listening') : t(STATE_KEY[st])
+  const stateText = v.processing ? t('call.state.processing') : v.micActive ? t('call.state.listening') : st === 'listening' ? t('call.heard') : t(STATE_KEY[st])
 
   useEffect(() => { if (!villageStep) setPickList(false) }, [villageStep])
   const send = (e: FormEvent) => { e.preventDefault(); if (text.trim()) { v.submitText(text); setText('') } }
   const spokenOptions = PROMPT_LANGUAGES.filter((l) => v.speechOut.canSpeak(l).gemini || v.speechOut.canSpeak(l).browser)
 
   return (
-    <div className="call-card">
+    <div className="call-card" onPointerDown={v.keepAlive} onKeyDown={v.keepAlive}>
       <div className="row between">
         <span className="proto-tag"><Bot size={14} /> {t('call.proto')}</span>
         <span className="timer" aria-label={t('call.timer')} role="timer">{mmss(v.elapsed)}</span>
@@ -62,19 +63,18 @@ export function CallScreen({ v }: { v: Voice }) {
         </div>
       </div>
 
-      <div style={{ marginTop: 14 }}><LanguageSelect value={session.language} onChange={v.switchLanguage} dark showCaps={false} id="call-lang" /></div>
+      <div style={{ marginTop: 14 }}><LanguageSelect value={session.language} onChange={changeLanguage} dark showCaps={false} id="call-lang" /></div>
 
       {v.notice && <div style={{ marginTop: 12 }}><Alert kind="info">{v.notice}</Alert></div>}
       {v.datasetError && <div style={{ marginTop: 12 }}><Alert kind="error">{t('err.dataset')}</Alert></div>}
       {!hasPrompts(session.language) && <div style={{ marginTop: 12 }}><Alert kind="info">{t('voice.promptsEnglish', { language: lg.englishName })}</Alert></div>}
-      {v.aiStopped && <div style={{ marginTop: 12 }}><Alert kind="warn">{t('call.aiStopped')}</Alert></div>}
       {v.voiceIssue && v.voiceIssue !== 'empty' && (
         <div style={{ marginTop: 12 }}>
           <Alert kind="warn">
-            {t('voice.noVoiceNotice', { language: getLanguage(promptLang(session.language)).englishName })}
+            {t('voice.noVoiceNotice', { language: getLanguage(promptLang(session.language)).nativeName })}
             <div style={{ marginTop: 8 }}>
               <label className="small" htmlFor="spoken-alt">{t('voice.chooseSpoken')}</label>{' '}
-              <select id="spoken-alt" value="" onChange={(e) => e.target.value && v.switchLanguage(e.target.value as never)}>
+              <select id="spoken-alt" value="" onChange={(e) => e.target.value && changeLanguage(e.target.value as never)}>
                 <option value="">{t('common.choose')}</option>
                 {spokenOptions.filter((l) => l !== session.language).map((l) => <option key={l} value={l}>{getLanguage(l).nativeName}</option>)}
               </select>
@@ -92,8 +92,8 @@ export function CallScreen({ v }: { v: Voice }) {
           <div className="question" aria-live="polite" lang={promptLang(session.language).slice(0, 2)}>{turn?.say || '…'}</div>
 
           <div className="heard" aria-live="polite">
-            {v.interim ? <>🎤 {v.interim}</> : v.processing ? <Busy label={t('call.processingHint')} /> : v.micActive ? t('call.state.recording') : <span className="muted" style={{ color: '#b9c4b3' }}>
-              {session.step === 'farmerName' ? t('call.nameTyped') : v.sttMode === 'gemini' ? t('call.micTap') : v.sttMode === 'browser' ? t('call.micTapBrowser') : t('call.heard')}</span>}
+            {v.interim ? <>🎤 {v.interim}</> : v.processing ? <Busy label={t('call.processingHint')} /> : v.micActive ? t('call.state.listening') : <span className="muted" style={{ color: '#b9c4b3' }}>
+              {session.step === 'farmerName' ? t('call.nameTyped') : t('call.heard')}</span>}
           </div>
 
           {v.heard && !v.processing && (
@@ -164,17 +164,13 @@ export function CallScreen({ v }: { v: Voice }) {
           )}
 
           {active && (
-            <div className="controls">
-              <button className="round-btn" onClick={v.replay} disabled={paused || busy} aria-label={t('call.replay')} title={t('call.replay')}><Volume2 /></button>
-              <button className={`mic-btn ${v.micActive ? 'on' : ''}`} onClick={v.micPress} disabled={paused || busy || noMic || v.micBlocked && v.sttMode === 'browser'}
-                aria-label={v.micActive ? t('call.micStop') : t('call.micStart')} title={noMic ? t('call.noMic') : v.micActive ? t('call.micStop') : t('call.micStart')}>
-                {v.micActive ? <MicOff size={40} /> : <Mic size={40} />}
-              </button>
-              {v.micActive && v.sttMode === 'gemini' && <button className="round-btn" onClick={v.cancelRecording} aria-label={t('call.micCancel')} title={t('call.micCancel')}><X /></button>}
-              {paused
-                ? <button className="round-btn" onClick={v.resume} aria-label={t('call.resume')} title={t('call.resume')}><Play /></button>
-                : <button className="round-btn" onClick={v.pause} disabled={busy} aria-label={t('call.pause')} title={t('call.pause')}><Pause /></button>}
+            <div className="controls" style={{ flexWrap: 'wrap' }}>
+              {/* indicator only: it cannot be pressed */}
+              <div className={`mic-btn ${v.micActive ? 'on' : ''}`} style={{ cursor: 'default' }} role="img" aria-label={stateText} title={stateText}>
+                {v.micActive ? <Mic size={40} /> : <MicOff size={40} />}
+              </div>
               <button className="round-btn hangup" onClick={v.hangUp} disabled={st === 'submitting'} aria-label={t('call.hangup')} title={t('call.hangup')}><PhoneOff size={30} /></button>
+              <div className="small" aria-hidden="true" style={{ flexBasis: '100%', textAlign: 'center', color: '#cfd8c8' }}>{stateText}</div>
             </div>
           )}
         </>

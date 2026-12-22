@@ -28,7 +28,7 @@ export function LanguageSelect({ value, onChange, dark, showCaps = true, id = 'u
     <div className="lang-select">
       <label htmlFor={id} className="small" style={dark ? { color: '#e8e4d6' } : undefined}>{t('lang.label')}</label>
       <select id={id} value={value} onChange={(e) => onChange(e.target.value as LanguageCode)}>
-        {LANGUAGES.map((l) => <option key={l.id} value={l.id}>{l.nativeName}{l.id === 'en-IN' ? '' : ` (${l.englishName})`}</option>)}
+        {LANGUAGES.filter((l) => hasPrompts(l.id)).map((l) => <option key={l.id} value={l.id}>{l.nativeName}{l.id === 'en-IN' ? '' : ` (${l.englishName})`}</option>)}
       </select>
       {showCaps && <CapabilityBadges lang={value} dark={dark} />}
     </div>

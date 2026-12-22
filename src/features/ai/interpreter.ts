@@ -88,6 +88,7 @@ export class GeminiInterpreter implements SpeechInterpreter {
     const generate = this.deps.generate ?? generateJson
     try {
       const raw = await withRetry(() => withTimeout(generate({ system: SYSTEM_PROMPT, prompt: buildPrompt(req), audio, signal }), AI_CONFIG.timeoutMs), { retries: AI_CONFIG.maxRetries, baseMs: AI_CONFIG.retryBaseMs, sleepFn: this.deps.sleepFn })
+      this.gate.reset()
       return parseInterpretation(raw, req.field)
     } catch (e) {
       if (e instanceof InterpretationError) throw new AiError('bad_response', e.reason, e)
@@ -98,6 +99,6 @@ export class GeminiInterpreter implements SpeechInterpreter {
   }
 }
 
-const sharedGate = new QuotaGate(() => Date.now(), AI_CONFIG.quotaCooldownMs)
+const sharedGate = new QuotaGate(() => Date.now(), AI_CONFIG.quotaCooldownMs, 'namma-aroura-gate-stt')
 export const sharedQuotaGate = sharedGate
 export const geminiInterpreter = new GeminiInterpreter()

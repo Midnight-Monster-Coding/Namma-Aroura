@@ -1,6 +1,7 @@
 import { en, type Dict, type PartialDict, type TKey } from './languages/en'
 import { getLanguage, isLanguageCode, DEFAULT_LANGUAGE, type LanguageCode } from './languages/registry'
 import { LOADERS } from './languages'
+import { CALL_STRINGS } from './languages/callStrings'
 
 export type { TKey, Dict, PartialDict }
 
@@ -11,7 +12,7 @@ export async function loadDictionary(id: LanguageCode): Promise<PartialDict> {
   const hit = cache.get(id)
   if (hit) return hit
   const loader = LOADERS[id]
-  const dict = loader ? await loader() : {}
+  const dict = { ...CALL_STRINGS[id], ...(loader ? await loader() : {}) }
   cache.set(id, dict)
   return dict
 }

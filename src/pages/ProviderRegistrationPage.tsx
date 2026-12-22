@@ -37,7 +37,6 @@ export default function ProviderRegistrationPage() {
     <div className="container page" style={{ maxWidth: 820 }}>
       <PageHeader title="Register as a service provider" subtitle="An administrator approves new providers before they can list machinery or quote." />
       <form onSubmit={submit} className="card flat" noValidate>
-        {err && <Alert kind="error">{err}</Alert>}
         <div className="form-grid">
           <Field label="Owner name" htmlFor="r1" error={errs.displayName}><input id="r1" type="text" value={f.displayName} onChange={set('displayName')} autoComplete="name" /></Field>
           <Field label="Business / service name" htmlFor="r2" error={errs.businessName}><input id="r2" type="text" value={f.businessName} onChange={set('businessName')} /></Field>
@@ -54,6 +53,8 @@ export default function ProviderRegistrationPage() {
           {errs.serviceArea && <span className="err" role="alert">{errs.serviceArea}</span>}
         </fieldset>
         <Field label="Description" htmlFor="r8"><textarea id="r8" value={f.description} onChange={set('description')} maxLength={500} /></Field>
+        {err && <Alert kind="error">{err}</Alert>}
+        {Object.keys(errs).length > 0 && <Alert kind="error">{Object.values(errs).join(' · ')}</Alert>}
         <button className="btn lg" disabled={busy}>{busy ? <Busy label="Registering…" /> : 'Register'}</button>
         <p style={{ marginTop: 14 }}>Already registered? <Link to="/login">Sign in</Link></p>
       </form>
