@@ -4,7 +4,6 @@
  * Every extractor returns null / a "not understood" result instead of guessing.
  */
 import type { LandUnit, MachineryType, Operation, Urgency } from '../../types/request'
-import { VILLAGES, type VillageCenter } from '../../data/villageData'
 import { addDays, parseISODate, startOfDay, toISODate, pad } from '../../utils/dateUtils'
 
 const DEV_DIGITS = '०१२३४५६७८९'
@@ -382,43 +381,18 @@ export function extractBudget(text: string): BudgetResult {
 /* ------------------------------ village ------------------------------ */
 const VILLAGE_FILLER = ['ನನ್ನ ಊರು', 'ನನ್ನ ಗ್ರಾಮ', 'ಊರು', 'ಗ್ರಾಮ', 'ಇದೆ', 'ಆಗಿದೆ', 'ಹೆಸರು', 'ನನ್ನ', 'আমার গ্রাম', 'আমার', 'গ্রাম', 'হল', 'হলো', 'থেকে', 'my village is', 'my village', 'village', 'i am from', 'i live in', 'from', 'in', 'is', 'near', 'माझे गाव', 'माझं गाव', 'माझे', 'माझा', 'गाव', 'गांव', 'मी', 'येथे', 'इथे', 'मधून', 'मध्ये', 'आहे', 'आहेत', 'मेरा गांव', 'मेरा गाँव', 'मेरा', 'मेरे', 'से', 'में', 'है', 'हूं', 'हूँ', 'mera', 'gaon', 'gav', 'majhe', 'maze', 'aahe', 'ahe', 'mi', 'the', 'of', 'at', 'ta', 'tal', 'taluka', 'तालुका', 'ता', 'मु', 'पो', 'मु.पो']
 
-export type VillageResult =
-  | { status: 'matched'; village: VillageCenter }
-  | { status: 'unmatched'; raw: string }
-  | { status: 'invalid' }
-
-function lev(a: string, b: string): number {
-  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)])
-  for (let j = 1; j <= b.length; j++) dp[0][j] = j
-  for (let i = 1; i <= a.length; i++)
-    for (let j = 1; j <= b.length; j++)
-      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
-  return dp[a.length][b.length]
-}
-
-export function extractVillage(text: string): VillageResult {
+/**
+ * Strips filler words ("my village is ...") from a spoken/typed village answer. Matching against the official LGD
+ * list happens elsewhere (location/search.ts) – this function never decides which village it is.
+ */
+export function cleanVillageText(text: string): string | null {
   const t = normalizeSpeechText(text)
-  if (!t) return { status: 'invalid' }
-  let best: { v: VillageCenter; len: number } | null = null
-  for (const v of VILLAGES) {
-    for (const a of v.aliases) {
-      const al = a.toLowerCase()
-      if (t.includes(al) && (!best || al.length > best.len)) best = { v, len: al.length }
-    }
-  }
-  if (best) return { status: 'matched', village: best.v }
-  // light typo tolerance for romanised answers (edit distance 1 on single Latin tokens)
-  for (const w of tokens(t)) {
-    if (!/^[a-z]{5,}$/.test(w)) continue
-    for (const v of VILLAGES) for (const a of v.aliases) if (/^[a-z]+$/.test(a) && a.length >= 5 && lev(w, a) <= 1) return { status: 'matched', village: v }
-  }
-  // unknown village: keep what the farmer said (filler removed), never swap it silently
+  if (!t) return null
   let cleaned = ' ' + t + ' '
   for (const f of [...VILLAGE_FILLER].sort((a, b) => b.length - a.length)) cleaned = cleaned.split(` ${f} `).join(' ')
   cleaned = cleaned.replace(/\s+/g, ' ').trim()
-  if (cleaned.length < 2 || cleaned.length > 60 || /\d/.test(cleaned)) return { status: 'invalid' }
-  const raw = cleaned.replace(/\b[a-z]/g, (c) => c.toUpperCase())
-  return { status: 'unmatched', raw }
+  if (cleaned.length < 2 || cleaned.length > 60) return null
+  return cleaned
 }
 
 /* ------------------------------ farmer name ------------------------------ */

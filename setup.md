@@ -1,72 +1,59 @@
 # Namma Aroura – setup guide
 
-Everything in the code is finished and tested in demo mode. The steps below are the things only you can do, because they need your Firebase / Google login. Total time: about 20–30 minutes.
+Everything in the code is finished and tested in demo mode. The steps below need your Firebase / Google login, so only you can do them. Allow ~40 minutes.
+Firebase project: **namma-aroura** (`.firebaserc`). **Stay on the Spark (free) plan. Do not add a billing account.**
 
-Firebase project: **namma-aroura** (already wired into `.env.local` and `.firebaserc`).
+## A. Manual steps (in this order)
 
----
+### 1. Tools
+Node.js (Firebase 13 wants ≥ 24.12; older versions only print warnings), then `npm ci`.
 
-## A. What you must do manually
+### 2. Try demo mode (2 minutes, optional)
+`.env.local` → `VITE_FORCE_DEMO=true`, `npm run dev`. Logins (sample data): `provider@nammaaroura.demo` / `admin@nammaaroura.demo`, password `demo1234`. Set it back to `false` for real use. AI is off in demo mode.
 
-### 1. Install tools (once)
-- Install Node.js 20 or newer.
-- In the project folder run: `npm install`
+### 3. Firebase console
+1. **Authentication → Sign-in method**: enable **Anonymous** (farmers) and **Email/Password** (providers, admin).
+2. **Firestore Database → Create database** (production mode, e.g. `asia-south1`).
+3. **Authentication → Settings → Authorized domains**: `namma-aroura.web.app`, `namma-aroura.firebaseapp.com`, and `localhost` for development. (Gemini calls from a domain that is not authorised/registered fail.)
+4. **Create the admin user**: Authentication → Users → Add user; copy its **UID**.
 
-### 2. Check the app locally in demo mode (optional, 2 minutes)
-- In `.env.local` set `VITE_FORCE_DEMO=true`, run `npm run dev`, open the URL shown.
-- Demo logins (sample data only): `provider@nammaaroura.demo` / `demo1234`, `admin@nammaaroura.demo` / `demo1234`.
-- Set it back to `false` for real use.
+### 4. Admin UID (required before deploying rules)
+```bash
+npm run rules:set-admin -- <ADMIN_UID>      # writes the UID into firestore.rules
+```
+and put the same UID in `.env.local` as `VITE_ADMIN_UID=<ADMIN_UID>` (UI hint only). `firebase deploy` runs `scripts/check-rules.mjs` first and **refuses to deploy** while `REPLACE_WITH_ADMIN_UID` is still in the file. *(In the files you sent, `VITE_ADMIN_UID` was empty and the placeholder was still in the rules, so the admin account would not have worked.)*
 
-### 3. Firebase console (https://console.firebase.google.com → project namma-aroura)
-1. **Build → Authentication → Get started → Sign-in method**
-   - Enable **Anonymous** (farmers use it, no sign-up).
-   - Enable **Email/Password** (providers and admin).
-2. **Build → Firestore Database → Create database**
-   - Choose production mode and a region close to you (for example `asia-south1` Mumbai).
-   - The Spark (free) plan is enough.
-3. **Authentication → Settings → Authorized domains**
-   - Make sure `namma-aroura.web.app` and `namma-aroura.firebaseapp.com` are listed (they normally are). Add `localhost` if missing.
-4. **Create the admin account**
-   - Authentication → Users → **Add user** → your own email and a strong password.
-   - Copy that user's **User UID**.
+### 5. Gemini via Firebase AI Logic (free tier)
+1. Firebase console → **AI Logic → Get started → Gemini Developer API**. Choose the Gemini Developer API provider (not Vertex AI, which needs billing). Let the console enable the required APIs on the Spark plan. Your screenshot shows the web app *Namma Aroura* is already registered with App Check **Enforced** – keep it enforced.
+2. **App Check**: Firebase console → App Check → your web app → register **reCAPTCHA Enterprise** (or v3). Put the site key in `.env.local` as `VITE_APPCHECK_SITE_KEY` (and `VITE_APPCHECK_PROVIDER=v3` if you chose v3). For local development, create a **debug token** in the App Check console and set `VITE_APPCHECK_DEBUG_TOKEN` (never commit a real one).
+3. Do **not** put any Gemini API key in the app or `.env.local`. Firebase AI Logic keeps the key server-side. *(The API key visible in your screenshot is now exposed to anyone who saw it: delete or rotate it in Google AI Studio / Cloud Console → Credentials and restrict any key you keep.)*
+4. Models are defaults in `src/features/ai/aiConfig.ts` (`gemini-3.8-flash`, `gemini-3.8-flash-lite-tts`, `gemini-3.8-flash-tts`); override with `VITE_GEMINI_*`. Check Google's current pricing/free-tier pages before changing them, and watch **Firebase console → AI Logic → AI monitoring** for usage. Set `VITE_AI_ENABLED=false` to disable AI entirely.
+5. Without a site key, AI calls are refused by the server (App Check is enforced) and the app falls back to buttons/typing/browser speech – by design.
 
-### 4. Put the admin UID in two places
-- `firestore.rules`: replace `REPLACE_WITH_ADMIN_UID` with the UID.
-- `.env.local`: set `VITE_ADMIN_UID=<the same UID>`.
-
-### 5. Deploy rules, then the site
+### 6. Deploy
 ```bash
 npx firebase-tools login
-npx firebase-tools deploy --only firestore:rules,firestore:indexes
+npx firebase-tools deploy --only firestore:rules,firestore:indexes   # guard runs first
 npm run build
 npx firebase-tools deploy --only hosting
 ```
-Your site will be at `https://namma-aroura.web.app`.
+**Deploy rules before sharing the link.** These rules replace any existing rules of this Firebase project: check that nothing else in `namma-aroura` uses Firestore. The old `villageCenters` collection is no longer used.
 
-**Important:** deploy the rules *before* sharing the link. If `namma-aroura` already has another app's Firestore data, these rules **replace** the existing rules. Check first.
+### 7. First checks on a real phone (Chrome)
+Choose a language → voice call → consent → pick State/District/Sub-district → answer by tapping the microphone → check the village candidates → confirm → submit. Try: deny the microphone, switch off wifi, answer unclearly. Register a provider with several service areas, approve it as admin, send a quote, accept it as the farmer. Open the Admin page and clear the "village not listed" queue.
 
-### 6. First-run checks (real device)
-- Open the site in **Chrome or Edge** on a phone, go to *Voice request*, allow the microphone, and try each language.
-- Register a provider account, then sign in as admin and **approve** it (providers stay pending until approved).
-- Place a test request, quote it as the provider, accept as the farmer.
+### 8. Run the rules tests (recommended before real use)
+`cd rules-tests && npm install && npm test` (needs JDK 25+ and internet for the emulator download).
 
-### 7. Recommended hardening (optional)
-- Google Cloud Console → APIs & Services → Credentials → your browser API key → restrict by **HTTP referrer** to `namma-aroura.web.app/*`, `namma-aroura.firebaseapp.com/*`, `localhost/*`.
-- Do not commit `.env.local` (it is git-ignored). The zip I send contains it, so do not share the zip publicly.
+### 9. Optional data migration
+Old Firestore documents work without changes (migrated on read). To store LGD codes in the old documents too: `scripts/migrate-firestore-places.mjs --dry-run`, then `--apply` (needs `firebase-admin` and a service-account file kept **outside** the repository).
 
----
-
-## B. What I still need from you
-
-1. **Villages for Karnataka and West Bengal.** The built-in list covers only 12 Junnar villages (with Marathi, Hindi, Kannada and Bengali names). Send the villages/talukas you want (names and, if possible, latitude/longitude), and I will add them so matching and the map work there.
-2. **Native-speaker review of Kannada and Bengali.** Prompts, button labels and keyword lists were written by me, not checked by a native speaker. Please have a farmer or translator try one full call in each language and send me wrong or unnatural phrases.
-3. **Real-device voice results.** Tell me which phone/browser could or could not speak and recognise Kannada and Bengali; I can adjust fallbacks.
-4. **Analytics.** I left Firebase Analytics out (it is not needed and adds tracking). Tell me if you want it.
-5. **Provider approval policy** (who approves, any documents needed), if you want more than the current manual admin approval.
-
----
+## B. What I still need from you / what needs people
+1. **Chandigarh** (LGD code 4) is missing from your LGD export. Re-export and run `npm run import:lgd -- --input <file.csv>` (see docs/LOCATION_DATA.md).
+2. **Native-speaker review** of every translated language (Marathi, Hindi, Kannada, Bengali, Gujarati, Tamil, Telugu, Malayalam), especially the consent/privacy text and machinery/operation terms; native translations for the 14 languages that currently show English (incl. Punjabi and Odia, which have no dictionary at all).
+3. **Real-device voice tests** per language (checklist in docs/LANGUAGES.md); only then should any language be marked "supported".
+4. **A coordinates dataset** if you want village-level map points beyond the 10 demo centres.
+5. A decision on **map tiles** for production (docs/MAPS.md).
 
 ## C. Known limits
-- Live Firebase, real microphone recognition and Kannada/Bengali font rendering could not be tested in my environment; only demo mode and unit/end-to-end tests ran.
-- Voice recognition and speech output rely on the browser; audio may go to the browser's speech service. The app never records or stores audio.
-- No payments, SMS or real phone calls.
+Live Firebase, App Check, Gemini and real microphones could not be exercised in the build sandbox (no credentials, no audio hardware, no internet to Google). See README "Verification status".

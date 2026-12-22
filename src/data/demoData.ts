@@ -7,6 +7,18 @@ import type { Feedback, ServiceRequest } from '../types/request'
 import type { Equipment } from '../types/equipment'
 import type { UserProfile } from '../types/provider'
 import { addDays, toISODate } from '../utils/dateUtils'
+import type { Place, ServiceArea } from '../features/location/types'
+import { legacyNameToPlace } from './legacyJunnar'
+import { villageArea } from '../features/location/place'
+
+/** Real LGD places outside Junnar (codes verified against the imported directory) to show the platform is India-wide. */
+const OTHER: Record<string, Place> = {
+  Agasanahalli: { stateCode: 29, stateName: 'Karnataka', districtCode: 536, districtName: 'Dharwad', subDistrictCode: 5473, subDistrictName: 'Dharwad', villageCode: 602214, villageName: 'Agasanahalli', villageNameLocal: null, villageListed: true },
+  Arshanpalle: { stateCode: 36, stateName: 'Telangana', districtCode: 522, districtName: 'Warangal', subDistrictCode: 4692, subDistrictName: 'Nallabelli', villageCode: 578089, villageName: 'Arshanpalle', villageNameLocal: 'అర్షన్ పల్లి', villageListed: true },
+  'Adambai North': { stateCode: 33, stateName: 'Tamil Nadu', districtCode: 586, districtName: 'Thanjavur', subDistrictCode: 5816, subDistrictName: 'Pattukkottai', villageCode: 638995, villageName: 'Adambai North', villageNameLocal: null, villageListed: true },
+}
+const placeFor = (name: string): Place => OTHER[name] ?? legacyNameToPlace(name)
+const areasFromNames = (names: string[]): ServiceArea[] => names.map((n) => villageArea(placeFor(n)))
 
 export const DEMO_PROVIDER = { uid: 'demo-provider-patil', email: 'provider@nammaaroura.demo', password: 'demo1234' }
 export const DEMO_PROVIDER2 = { uid: 'demo-provider-jadhav', email: 'provider2@nammaaroura.demo', password: 'demo1234' }
@@ -17,16 +29,17 @@ const DAY = 86400000
 export function buildDemoSeed(now: Date = new Date()) {
   const t = now.getTime()
   const d = (n: number) => toISODate(addDays(now, n))
-  const profiles: UserProfile[] = [
+  const baseProfiles: Omit<UserProfile, 'place' | 'serviceAreas'>[] = [
     { uid: DEMO_PROVIDER.uid, displayName: 'Sample Owner – Patil', email: DEMO_PROVIDER.email, role: 'provider', village: 'Junnar', businessName: 'Patil Agro Services (sample)', phoneNumber: '0000000000', serviceArea: 'Junnar, Otur, Ozar', description: 'Sample provider for demonstration', approvalStatus: 'approved', createdAt: t - 90 * DAY, isDemo: true },
     { uid: DEMO_PROVIDER2.uid, displayName: 'Sample Owner – Jadhav', email: DEMO_PROVIDER2.email, role: 'provider', village: 'Narayangaon', businessName: 'Jadhav Farm Machinery (sample)', phoneNumber: '0000000000', serviceArea: 'Narayangaon, Alephata, Belhe', description: 'Sample provider for demonstration', approvalStatus: 'approved', createdAt: t - 80 * DAY, isDemo: true },
     { uid: 'demo-provider-pending1', displayName: 'Sample Owner – Shinde', email: 'pending1@nammaaroura.demo', role: 'provider', village: 'Rajuri', businessName: 'Shinde Tractors (sample)', phoneNumber: '0000000000', serviceArea: 'Rajuri, Belhe', description: 'Awaiting approval (sample)', approvalStatus: 'pending', createdAt: t - 2 * DAY, isDemo: true },
     { uid: 'demo-provider-pending2', displayName: 'Sample Owner – More', email: 'pending2@nammaaroura.demo', role: 'provider', village: 'Otur', businessName: 'More Sprayer Seva (sample)', phoneNumber: '0000000000', serviceArea: 'Otur, Dhamani', description: 'Awaiting approval (sample)', approvalStatus: 'pending', createdAt: t - 1 * DAY, isDemo: true },
     { uid: DEMO_ADMIN.uid, displayName: 'Sample FPO Admin', email: DEMO_ADMIN.email, role: 'admin', village: 'Junnar', businessName: 'Junnar FPO (sample)', phoneNumber: '', serviceArea: '', description: '', approvalStatus: 'approved', createdAt: t - 120 * DAY, isDemo: true },
   ]
+  const profiles: UserProfile[] = baseProfiles.map((p) => ({ ...p, place: p.role === 'admin' ? placeFor(p.village) : placeFor(p.village), serviceAreas: p.serviceArea ? areasFromNames(p.serviceArea.split(',').map((x) => x.trim()).filter(Boolean)) : [] }))
 
   const eq = (id: string, ownerUid: string, ownerName: string, o: Partial<Equipment>): Equipment => ({
-    id, ownerUid, ownerName, ownerApproved: true, machineryType: 'tractor', model: '', description: 'Sample listing', village: 'Junnar', serviceVillages: [],
+    id, ownerUid, ownerName, ownerApproved: true, machineryType: 'tractor', model: '', description: 'Sample listing', village: 'Junnar', serviceVillages: [], place: null, serviceAreas: [],
     rateAmount: 0, rateUnit: 'acre', availabilityStatus: 'available', availableFrom: null, availableUntil: null, createdAt: t - 60 * DAY, updatedAt: t - 10 * DAY, isDemo: true, ...o,
   })
   const P1 = 'Patil Agro Services (sample)'
@@ -42,11 +55,14 @@ export function buildDemoSeed(now: Date = new Date()) {
     eq('demo-eq-8', DEMO_PROVIDER.uid, P1, { machineryType: 'water_tanker', model: '5000 L tanker', village: 'Otur', serviceVillages: ['Otur', 'Junnar'], rateAmount: 800, rateUnit: 'trip' }),
   ]
 
+  // derive LGD places/areas from the sample village names
+  equipment.forEach((e) => { e.place = placeFor(e.village); e.village = e.place.villageName; e.serviceAreas = areasFromNames(e.serviceVillages) })
+
   let n = 0
   const rq = (o: Partial<ServiceRequest>): ServiceRequest => {
     n++
     return {
-      id: `demo-req-${n}`, farmerUid: `demo-farmer-${n}`, farmerName: null, source: 'manual_web', language: 'mr-IN', village: 'Junnar', villageMatched: true,
+      id: `demo-req-${n}`, farmerUid: `demo-farmer-${n}`, farmerName: null, source: 'manual_web', language: 'mr-IN', village: 'Junnar', villageMatched: true, place: null,
       landmark: null, location: null, machineryType: 'tractor', operation: 'ploughing', landArea: 2, landUnit: 'acre', requiredDate: d(3), dateNote: null,
       urgency: 'normal', budgetAmount: null, budgetCurrency: 'INR', notes: null, status: 'open', assignedProviderUid: null, assignedProviderName: null,
       providerQuoteAmount: null, providerQuoteMessage: null, declinedProviderUids: [], consentGiven: true, createdAt: t - n * 3600_000, updatedAt: t - n * 3600_000, isDemo: true, ...o,
@@ -74,6 +90,21 @@ export function buildDemoSeed(now: Date = new Date()) {
     rq({ village: 'Belhe', machineryType: 'seed_drill', operation: 'sowing', status: 'completed', assignedProviderUid: DEMO_PROVIDER2.uid, assignedProviderName: 'Jadhav Farm Machinery (sample)', providerQuoteAmount: 1500, requiredDate: d(-100), createdAt: t - 108 * DAY, updatedAt: t - 100 * DAY }),
     rq({ village: 'Junnar', status: 'cancelled', createdAt: t - 20 * DAY, updatedAt: t - 19 * DAY, requiredDate: d(-15) }),
   ]
+
+  // India-wide samples (other states) – fictional farmers, real LGD places
+  requests.push(
+    rq({ farmerName: 'Sample Farmer E', village: 'Agasanahalli', language: 'kn-IN', machineryType: 'tractor', operation: 'ploughing', requiredDate: d(3), landArea: 3 }),
+    rq({ farmerName: 'Sample Farmer F', village: 'Arshanpalle', language: 'te-IN', machineryType: 'harvester', operation: 'harvesting', requiredDate: d(6), landArea: 6, urgency: 'high' }),
+    rq({ village: 'Adambai North', language: 'ta-IN', machineryType: 'sprayer', operation: 'spraying', requiredDate: d(2), landArea: 2 }),
+  )
+  equipment.push(
+    eq('demo-eq-9', DEMO_PROVIDER2.uid, P2, { machineryType: 'tractor', model: '55 HP tractor (Dharwad sample)', village: 'Agasanahalli', serviceVillages: ['Agasanahalli'], rateAmount: 800, rateUnit: 'acre' }),
+  )
+  equipment[equipment.length - 1].place = placeFor('Agasanahalli')
+  equipment[equipment.length - 1].serviceAreas = [{ level: 'subDistrict', stateCode: 29, stateName: 'Karnataka', districtCode: 536, districtName: 'Dharwad', subDistrictCode: 5473, subDistrictName: 'Dharwad', villageCode: null, villageName: null }]
+  // an unlisted village awaiting admin review (Dhamani is in a different sub-district in LGD)
+  requests.push(rq({ farmerName: 'Sample Farmer G', village: 'Dhamani', machineryType: 'tractor', operation: 'ploughing', requiredDate: d(5), landArea: 2 }))
+  requests.forEach((r) => { r.place = placeFor(r.village); r.village = r.place.villageName; r.villageMatched = r.place.villageListed; r.placeReview = r.place.villageListed ? null : 'pending' })
 
   const done = requests.filter((r) => r.status === 'completed')
   const feedback: Feedback[] = done.slice(0, 3).map((r, i) => ({

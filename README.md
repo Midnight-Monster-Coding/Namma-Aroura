@@ -1,105 +1,80 @@
-# Namma Aroura – Farm Mechanization & Agri-Service Demand-Supply Aggregation
+# Namma Aroura – Farm Mechanization & Agri-Service Demand-Supply Network
 
-Prototype for farmers in **Junnar Taluka, Pune, Maharashtra**. Farmers request machinery by **browser voice call** (Marathi / Hindi / English / Kannada / Bengali) or a form; machinery owners see matching demand and send quotes; an FPO/admin monitors the whole network.
+Farmers anywhere in **India** request machinery by **browser voice call** (22 scheduled languages + English in the language registry; see the honest capability matrix in [docs/LANGUAGES.md](docs/LANGUAGES.md)) or a form. Machinery owners see matching demand and send quotes; an FPO/admin monitors the network. The original Junnar Taluka sample data is kept for the demo.
 
-> **Browser Call Prototype** – the voice feature uses the browser's Web Speech API. It is **not** a telephone line. No telephony, no paid AI/speech/map APIs, no Cloud Functions.
+> **Browser Call Prototype.** Voice runs in the browser (microphone recording + Gemini AI via Firebase AI Logic, or the browser's own speech service). It is **not** a telephone line. No telephony, no paid APIs, no Cloud Functions, no automatic billing.
 
-## 1. Features
-| Area | What works |
+## 1. What changed in this upgrade
+| Area | Now |
 |---|---|
-| Voice call (`/voice-request`) | Consent → trilingual guided Q&A (village, machinery, work, land, date, urgency, budget, name) → spoken read-back → confirm → save. Replay / mic / pause / resume / hang up / language switch, live info panel, call timer, 12 explicit call states, interim transcript, typed + tap-to-answer fallback, session kept in the tab if you hang up or refresh. |
-| Manual form (`/request`) | Same fields, same validation, same `requestService` (source `manual_web`). |
-| Farmer (`/farmer`, `/requests/:id`) | Own requests + status timeline, accept/decline quotes, cancel, rate completed service, nearby machinery. No sign-up (anonymous auth). |
-| Community pooling | Client-side grouping by machinery + operation + village proximity (≤12 km between village centres) + date window (≤3 days) + unassigned status. Shown as *potential* only. |
-| Provider (`/provider`) | Register (pending until approved), machinery CRUD + availability + date windows, ranked matching requests with reasons, quote/reject, job status flow, history + ratings. |
-| Admin (`/admin`) | Metrics, 5 charts, request filters, provider approve/reject/suspend, machinery inventory, demand groups, emergency list. |
-| Map (`/map`) | Leaflet + OpenStreetMap, village-centre markers, list view always shown. |
+| Languages | Central `LanguageRegistry` (23 entries). UI, speech-to-text and text-to-speech are three independent capability statuses (supported / experimental / not available) with the evidence for each. Per-language lazy-loaded dictionaries. |
+| Gemini | Firebase AI Logic (Gemini Developer API) behind adapters: audio → structured interpretation (Zod-validated), text-to-speech with caching. App Check required. Models set in one config file. Free-tier only; quota/timeout/network errors fall back to buttons/typing. |
+| Voice | Tap to record, tap to stop (no streaming), cancel, replay, edit what was heard, typed answers, large buttons. The deterministic conversation engine still decides everything; Gemini only suggests a normalised value. |
+| Privacy | Explicit consent screen before any audio goes to Gemini; names are typed-only and never sent; no audio is stored; no UID/phone/profile is sent. |
+| Locations | All 677,843 villages of the supplied LGD export, State → District → Sub-district → Village, lazy-loaded static JSON, virtualised search, "village not listed" → admin review. LGD codes everywhere. |
+| Data model | `place` (LGD codes + names) on requests, equipment and providers; `serviceAreas` (district / sub-district / village); legacy documents migrated on read. |
+| Map | Location-aware, clustering instead of offsets, approximate vs exact points distinguished, list view always shown. |
+| Security | Rules validate LGD places and all language ids; pre-deploy guard refuses a placeholder admin UID. |
 
 ## 2. Stack
-React 19 + Vite + TypeScript · React Router · Firebase (modular SDK: Auth + Firestore) · Leaflet/OSM · Recharts · Lucide · Vitest. Hosting: **Firebase Hosting**.
+React 19 + Vite + TypeScript · React Router · Firebase (Auth + Firestore + AI Logic + App Check) · Zod · Leaflet/OSM (+markercluster) · Recharts · Lucide · Vitest.
 
-## 3. Structure
+## 3. Architecture
 ```
-src/features/voice      SpeechParser · ConversationFlow · ConversationEngine (pure state machine) · SpeechPrompts · VoiceRequestMachine · SpeechController (adapter)
-src/features/requests   requestService · requestValidation · demandGrouping · requestMatching
-src/features/admin      analytics (pure functions)
-src/services            config · repositories (DataStore/AuthService interfaces, demo store) · firebase (Firestore + Auth implementations)
-src/hooks               useVoiceConversation · useSpeechSynthesis · useSub …
-src/pages, components   UI
-firestore.rules  firestore.indexes.json  firebase.json  .firebaserc
+src/i18n/                     registry.ts (LanguageRegistry) · en.ts (source keys) · <code>.ts (one per language) · critical.ts · I18nProvider
+src/features/location/        LGD types · locationService (lazy fetch + cache) · search/matching · place helpers · migration
+src/features/ai/              aiConfig (models, limits) · geminiClient (Firebase AI Logic) · interpreter (STT port) · tts (output port) · audioRecorder · schemas (Zod) · aiErrors
+src/features/voice/           ConversationEngine (pure state machine) · ConversationFlow · SpeechParser · SpeechPrompts · SpeechController (browser adapter)
+src/features/requests/        requestService · validation · demand grouping · matching (all LGD-code based)
+src/components/location/      PlacePicker · ServiceAreaPicker · SearchList (virtualised)
+scripts/                      import-lgd.mjs · set-admin-uid.mjs · check-rules.mjs · migrate-firestore-places.mjs · language-matrix.ts
+public/data/locations/        generated LGD JSON (see docs/LOCATION_DATA.md)
 ```
-`Conversation engine ≠ speech provider ≠ database`: the engine only maps text → next prompt; `SpeechAdapter` (`speak/listen/stop`) is implemented for browsers today and can be replaced by a telephony adapter later.
+`Conversation engine ≠ speech provider ≠ database`. The engine maps text → next prompt. Speech input is a `SpeechInterpreter` port (Gemini today), output is `SpeechOutput` (Gemini → exact browser voice → text). A future telephony provider implements the same ports; the engine does not change.
 
-## 4. Install & run
+**What Gemini may and may not do.** It returns `{transcript, detectedLanguage, field, normalizedValue, confidence, alternatives, needsClarification}`. That JSON is parsed, Zod-validated, must be for the field asked, and the value must be in the field's canonical vocabulary; then the *same deterministic parsers* as for typed text accept or refuse it. Village names are matched only against the official sub-district list; several matches are shown to the farmer (with sub-district and LGD code). Gemini never writes Firestore, approves, prices, groups or decides access. Every request is read back and confirmed before it is saved; "submitted" appears only after the store confirms.
+
+## 4. Install, test, build
 ```bash
-npm install
-npm run dev        # http://localhost:5173
-npm test           # 88 unit + end-to-end (demo-store) tests
-npm run build      # type-check + production build into dist/
+npm ci
+npm run dev          # http://localhost:5173
+npm run test         # 195 tests (unit, LGD dataset, AI layer with mocked models, demo-store workflows, static rules checks)
+npm run build        # tsc --noEmit + vite build
 ```
+Firebase 13 needs Node ≥ 24.12 (npm prints EBADENGINE warnings on older Node; the project was built and tested on Node 22 in the upgrade sandbox).
+Firestore rules behaviour tests (emulator) live in `rules-tests/` and need JDK 25+ and network access: `cd rules-tests && npm install && npm test`. **They have not been run yet** (see "Verification status").
 
 ## 5. Demo mode (no Firebase needed)
-If `VITE_FIREBASE_API_KEY` is empty (or `VITE_FORCE_DEMO=true`) the app runs on a **local store in your browser's localStorage** with clearly labelled sample data (badge "Sample", amber banner). Sample and real data are never mixed: Firebase mode never loads seed data.
-Sample logins (password `demo1234`): `provider@nammaaroura.demo`, `admin@nammaaroura.demo`. "Reset demo data" is in the banner.
+No `VITE_FIREBASE_API_KEY` (or `VITE_FORCE_DEMO=true`) → local store in the browser with labelled sample data (Junnar plus three real LGD villages in Karnataka, Telangana and Tamil Nadu, and one unlisted village for the review queue). AI is off in demo mode; buttons, typing and browser speech work. Sample logins (`demo1234`): `provider@nammaaroura.demo`, `admin@nammaaroura.demo`. Older browser data is migrated automatically.
 
-### Presentation script
-1. `/voice-request` → tick consent → Start call → pick/say **मराठी**.
-2. Say: *जुन्नर* → *ट्रॅक्टर पाहिजे* → *नांगरणी* → *दीड एकर* → *उद्या* → *तातडीची* → *माहित नाही* → *नको* → *हो*.
-3. Request page shows status **Open**; `/farmer` lists it ("N farmers nearby need this machinery").
-4. `/login` → sample provider → request is first in *Incoming* → enter price → **Accept & send quote**.
-5. `/farmer` → **Accept quote**; provider → *My jobs* → Start work → Mark completed; farmer rates.
-6. Sign out → sample admin → Overview/Requests/Demand groups reflect the new request.
+## 6. Firebase, Gemini and App Check
+See [setup.md](setup.md) for click-by-click steps. In short: Anonymous + Email auth, Firestore, **Firebase AI Logic with the Gemini Developer API provider**, **App Check (reCAPTCHA Enterprise or v3) registered and its site key in `VITE_APPCHECK_SITE_KEY`**, authorised domains, admin UID in the rules, deploy rules, then hosting. Do **not** create or paste a Gemini API key into the app.
 
-## 6. Firebase setup (project `namma-aroura` is already wired in `.env.local`)
-1. **Authentication → Sign-in method**: enable **Anonymous** (farmers) and **Email/Password** (providers, admin).
-2. **Firestore Database → Create database** (production mode).
-3. **Create the admin account**: Authentication → Users → *Add user* (email + password). Copy its **UID**.
-4. Put the UID in two places: `firestore.rules` (replace `REPLACE_WITH_ADMIN_UID`) and `.env.local` (`VITE_ADMIN_UID=<uid>`). The env value only chooses which screens to show; **security is enforced by the rules**.
-5. Deploy rules: `npx firebase-tools login` then `npx firebase-tools deploy --only firestore:rules,firestore:indexes`.
-6. Indexes: none required (all queries are single-field/equality/`in`). `firestore.indexes.json` is intentionally empty.
-7. Authentication → Settings → **Authorized domains**: make sure your Hosting domain (`namma-aroura.web.app`, `.firebaseapp.com`) is listed (default).
+Free-tier reality: Firebase Spark and the Gemini free tier have request/token quotas and rate limits that Google may change; they are **not unlimited**. When a limit is hit the call screen says so (in the selected language where translated) and continues with buttons/typing; further AI calls pause for 60 s. Never switch the project to Blaze or attach billing for this prototype. Google may use content sent through the free tier to improve its products – hence the consent text and the rule that names/phone numbers are never sent.
 
-> ⚠️ **Deploy the rules before sharing the URL.** Web config values are identifiers, not secrets, but without rules anyone could use them.
-> `namma-aroura` looks like an existing project of yours; Namma Aroura only uses the collections `users, serviceRequests, equipment, feedback, villageCenters`. The rules file **replaces** the project's current Firestore rules – merge them first if another app uses the same Firestore database.
+## 7. Firestore schema changes
+* `serviceRequests`: + `place{stateCode,stateName,districtCode,districtName,subDistrictCode,subDistrictName,villageCode|null,villageName,villageNameLocal?,villageListed}`, + `placeReview: null|'pending'|'resolved'|'dismissed'`; `language` accepts all registry ids; `village`/`villageMatched` kept (derived from `place`). Status `reviewing` retired (nothing ever set it); old documents are read as `open`.
+* `equipment`: + `place`, + `serviceAreas[{level:'district'|'subDistrict'|'village', …codes…}]`; `village`/`serviceVillages` kept in sync for old readers.
+* `users` (providers): + `place`, + `serviceAreas`.
+* `villageCenters` collection removed (directory is static files).
+* Migration: automatic on read in the app; optional back-fill script `scripts/migrate-firestore-places.mjs`. Existing records are never deleted.
 
-### Environment variables
-Copy `.env.example` → `.env.local` (git-ignored). Keys: `VITE_FIREBASE_*`, `VITE_ADMIN_UID`, `VITE_FORCE_DEMO`. Analytics is deliberately **not** included (farmer usage is not tracked).
+## 8. Security model
+No open rules; farmers read only their own requests; providers must be approved; users cannot approve themselves; only the admin reviews unlisted villages. The admin UID must be set: `npm run rules:set-admin -- <UID>`; `firebase deploy` runs `scripts/check-rules.mjs` first and aborts while the placeholder is present. `.env.*`, service-account keys and `*.pem` are git-ignored. The Firebase web config is an identifier, not a secret; protection comes from rules + App Check.
+Rules cannot read the static dataset or loop over arrays, so they validate the *shape* of `place`; the app verifies code chains against the dataset (`verifyChain`) and service-area element contents.
 
-## 7. Deploy to Firebase Hosting
-```bash
-npm run build                          # uses .env.local values at build time
-npx firebase-tools login
-npx firebase-tools deploy --only hosting,firestore
-```
-`firebase.json` serves `dist/`, rewrites all routes to `index.html` (SPA) and sets a microphone `Permissions-Policy`. HTTPS (required for microphone access) is automatic on `*.web.app`.
+## 9. Browser compatibility
+Needs HTTPS (or localhost) for the microphone. Recording uses `MediaRecorder`, picking webm/opus, mp4 or ogg (all accepted by Gemini); only desktop Chromium was exercised during the upgrade, so Safari/Firefox/Android recording is untested. Browser `SpeechRecognition` exists in Chrome/Edge (and partially Safari) only, and usually sends audio to the vendor. Voices for `speechSynthesis` vary per device; many Indian-language voices are missing, in which case the Gemini voice (if consented/available) or on-screen text is used. Ol Chiki, Meitei Mayek and some Indic fonts may not render on old devices.
 
-## 8. Security model (see `firestore.rules`)
-No `allow … if true`. Farmers (anonymous) create/read only their own requests; creation is schema-validated (`status:"open"`, unassigned). Providers can register **only as `pending`**; only the admin UID can approve. Approved providers can read open requests, claim an **unassigned** request with a quote (client uses a Firestore transaction; the rule also requires `assignedProviderUid == null`, so two providers can never both win), decline, and advance only *their own* jobs `accepted → scheduled → in_progress → completed`. Farmers can accept/decline quotes and cancel. Equipment is editable only by its approved owner. Feedback: one per completed request, by that farmer. Provider contact details live in `users/{uid}` readable only by the owner and admin.
+## 10. Verification status (what was actually run)
+See "Final report" in the hand-over message; short version: `npm ci`, `npm run test` (195 pass), `npm run build` pass on a clean copy; 28 browser checks (Chromium via Playwright, demo mode) pass. **Not run:** Firestore-emulator rules tests; any live Gemini/App Check/Firebase call; real-device microphone/voice; native-speaker review.
 
-## 9. Browser speech compatibility
-* **Chrome / Edge (desktop & Android)** – recommended. Recognition (`webkitSpeechRecognition`) usually sends audio to the vendor's speech service and **needs internet**. `mr-IN` recognition quality varies by browser/device; `hi-IN`/`en-IN` are more reliable.
-* **Firefox** – no SpeechRecognition: the call still speaks prompts and works with buttons/typing. **Safari** – partial/variable support.
-* **Kannada and Bengali** are supported in prompts, buttons and the parser. Spoken output and recognition depend on the voices and speech service of the user's browser (Chrome/Edge are best); if no `kn-IN`/`bn-IN` voice exists the question is shown as text only. Recognition quality for these languages is untested on real devices.
-* The village list is still Junnar Taluka only; other regions need their own village-centre data.
-* **Marathi voices** for speech output are often missing. The app waits for `voiceschanged`, uses `mr-IN` if present, otherwise a **Hindi voice** (clearly announced), otherwise shows text only.
-* Microphone needs HTTPS or `localhost`. If permission is denied or recognition errors, the UI explains and keeps working via buttons/typing.
-* No audio is recorded or stored; the transcript stays in the browser; only the confirmed request is saved.
-
-## 10. Testing the voice flow
-Open `/voice-request` in desktop Chrome with a microphone, run the script in §5. Also try: silence (re-prompt, then manual mode), "2" without a unit (asks acre/hectare), an unknown village (asks to confirm, keeps your wording), "नाही" at confirmation (choose what to correct), Hang up then Resume, refresh mid-call, deny the mic, switch language mid-call.
-Automated: `npm test` covers the parser (95 tests incl. Marathi/Hindi/English/Kannada/Bengali/romanised phrases), engine transitions, call-state machine, grouping, matching, validation, analytics and a full scripted Marathi request → farmer → provider race → admin scenario against the demo store.
-
-## 11. Free-tier limits (not unlimited)
-Firebase **Spark**: Firestore ~50k reads / 20k writes / 20k deletes per day and 1 GiB storage; Hosting ~10 GB storage and ~360 MB/day transfer; Anonymous/Email auth is free but anonymous accounts accumulate. Real-time listeners count reads. OpenStreetMap's public tile server has a [usage policy](https://operations.osmfoundation.org/policies/tiles/) (light prototype use only – use a tile provider or self-host for production). Browser speech services are free but not guaranteed. Check current Firebase quotas before a public pilot.
-
-## 12. Known limitations
-* **Firebase mode was type-checked and boots, but live Firestore behaviour and `firestore.rules` were not exercised against a real project in the build environment** (no network access). Run through §5 once on your project and watch the browser console for `permission-denied`.
-* Farmers can read only their own requests (privacy), so "N farmers nearby" for a farmer counts only pooled requests visible to them; providers and admins see the full groups.
-* Map positions are **hand-entered approximate village centres**, not surveyed locations – verify before real use. Requests have no GPS.
-* Demo-mode accounts/passwords live in localStorage (demo only). Demo data is per-browser.
-* In Firebase mode a provider's equipment listing is shown to farmers via a denormalised `ownerApproved` flag, updated when an admin changes approval.
-* "Provider reviewing" status exists in the model/labels but is not set by any action yet.
-* No payments, notifications, SMS or real telephone integration. Hindi/Marathi/Kannada/Bengali phrase coverage is dictionary-based and will miss dialect variants.
-
-## 13. Future telephone integration
-Add a `TelephonySpeechAdapter implements SpeechAdapter` (incoming-call webhook → STT/TTS) and drive the same `ConversationEngine`; keep creating requests through `requestService` with `source: "phone_ivr"`. The engine, parser, validation and Firestore model need no change. Not implemented now.
+## 11. Known limitations
+* Chandigarh (LGD code 4) is missing from the supplied export; the dataset is a snapshot (2026-12-08).
+* Interface translations are machine drafts covering the 50 critical keys in 8 languages; 14 languages show English. Machinery/operation names are translated only for the original 5 languages.
+* Provider, admin and dashboard screens, request-tracking labels and status badges are still English; only the farmer's home, consent, call, request form and location picker are localised.
+* Spoken questions exist in 5 languages; elsewhere English text is shown with a notice.
+* Gemini speech recognition accuracy per language is unmeasured. The "guntha" and other local land units are not converted (the model is told to ask).
+* Only 10 villages have (approximate, hand-entered) coordinates.
+* Public OSM tiles are not for production traffic (docs/MAPS.md).
+* No payments, notifications, SMS or real telephone integration.

@@ -3,7 +3,6 @@ import { AppLayout } from '../components/layout/AppLayout'
 import { RequireAdmin, RequireProvider } from './guards'
 import HomePage from '../pages/HomePage'
 import FarmerDashboard from '../pages/FarmerDashboard'
-import VoiceRequestPage from '../pages/VoiceRequestPage'
 import ManualRequestPage from '../pages/ManualRequestPage'
 import RequestTrackingPage from '../pages/RequestTrackingPage'
 import ProviderDashboard from '../pages/ProviderDashboard'
@@ -18,7 +17,7 @@ export const router = createBrowserRouter([
     children: [
       { path: '/', element: <HomePage /> },
       { path: '/farmer', element: <FarmerDashboard /> },
-      { path: '/voice-request', element: <VoiceRequestPage /> },
+      { path: '/voice-request', lazy: async () => ({ Component: (await import('../pages/VoiceRequestPage')).default }), hydrateFallbackElement: <div className="container page">Loading…</div> },
       { path: '/request', element: <ManualRequestPage /> },
       { path: '/requests/:id', element: <RequestTrackingPage /> },
       { path: '/map', lazy: async () => ({ Component: (await import('../pages/MapPage')).default }), hydrateFallbackElement: <div className="container page">Loading…</div> },

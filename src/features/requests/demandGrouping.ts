@@ -1,6 +1,7 @@
 import type { ServiceRequest } from '../../types/request'
 import { daysBetween } from '../../utils/dateUtils'
-import { villageDistanceKm } from '../../utils/distanceUtils'
+import { placeDistanceKm } from '../../utils/distanceUtils'
+import { placeOf, samePlace, shortPlaceLabel } from '../location/place'
 
 export interface DemandGroup {
   id: string
@@ -17,14 +18,19 @@ export interface DemandGroup {
 export const GROUP_MAX_KM = 12 // villages within this distance of each other can pool
 export const GROUP_MAX_DATE_GAP_DAYS = 3
 /** Only requests that no provider has been assigned to can be pooled. */
-export const POOLABLE_STATUSES: ServiceRequest['status'][] = ['open', 'reviewing']
+export const POOLABLE_STATUSES: ServiceRequest['status'][] = ['open']
 
 export const toAcres = (area: number, unit: 'acre' | 'hectare') => (unit === 'hectare' ? area * 2.47105 : area)
 
+/**
+ * Requests pool only when they are for the SAME LGD village (codes, never names) or when both villages have
+ * known coordinates within GROUP_MAX_KM. Two villages that merely share a name are different places, and an
+ * unknown distance never implies proximity.
+ */
 function sameArea(a: ServiceRequest, b: ServiceRequest): boolean {
-  if (a.village.trim().toLowerCase() === b.village.trim().toLowerCase()) return true
-  const d = villageDistanceKm(a.village, b.village)
-  // unknown distance => do NOT assume proximity
+  const pa = placeOf(a); const pb = placeOf(b)
+  if (samePlace(pa, pb)) return true
+  const d = placeDistanceKm(pa, pb)
   return d !== null && d <= GROUP_MAX_KM
 }
 
@@ -64,7 +70,7 @@ export function computeDemandGroups(requests: ServiceRequest[]): DemandGroup[] {
         machineryType: g[0].machineryType,
         operation: g[0].operation,
         requests: g,
-        villages: [...new Set(g.map((r) => r.village))],
+        villages: [...new Set(g.map((r) => shortPlaceLabel(placeOf(r))))],
         dateFrom: dates[0],
         dateTo: dates[dates.length - 1],
         totalAreaAcres: Math.round(g.reduce((s, r) => s + toAcres(r.landArea, r.landUnit), 0) * 10) / 10,

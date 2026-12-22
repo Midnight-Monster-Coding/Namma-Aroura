@@ -6,13 +6,25 @@
 import type { Language, LandUnit, MachineryType, NewRequestInput, Operation, Urgency } from '../../types/request'
 import {
   extractBudget, extractFieldToEdit, extractLanguage, extractMachineryType, extractName,
-  extractOperation, extractRequiredDate, extractUrgency, extractVillage, extractYesNo, parseLand, type FieldKey,
+  extractOperation, extractRequiredDate, extractUrgency, extractYesNo, cleanVillageText, parseLand, type FieldKey,
 } from './SpeechParser'
-import { PROMPTS, spokenSummary, summaryRows, type SummaryData } from './SpeechPrompts'
-import { COLLECT_ORDER, choicesFor, type Choice, type StepId } from './ConversationFlow'
+import { getPrompts, spokenSummary, summaryRows, type SummaryData } from './SpeechPrompts'
+import { COLLECT_ORDER, choicesFor, type Choice, type StepId, type VillageChoiceInput } from './ConversationFlow'
+import type { Place, Village } from '../location/types'
+import { matchVillage } from '../location/search'
+import type { Interpretation, AiField } from '../ai/schemas'
+
+/** The administrative context chosen BEFORE the call (state -> district -> sub-district). It disambiguates village names. */
+export interface AreaCtx { stateCode: number; stateName: string; districtCode: number; districtName: string; subDistrictCode: number; subDistrictName: string }
+/** Villages of the selected sub-district, loaded by the caller (the engine itself does no I/O). */
+export interface VillageContext { villages: Village[] }
+export const MIN_CONFIDENCE = 0.5
+export const CHECK_CONFIDENCE = 0.75
 
 export interface Collected extends SummaryData {
   villageMatched?: boolean
+  /** LGD place incl. codes; set only after the farmer picked/confirmed a village */
+  place?: Place
 }
 
 export interface Session {
@@ -26,6 +38,9 @@ export interface Session {
   pendingUnit: LandUnit | null
   returnToConfirm: boolean
   languageChosen: boolean
+  area: AreaCtx | null
+  /** villages offered for confirmation (never auto-chosen when several match) */
+  candidates: VillageChoiceInput[]
 }
 
 export type TurnKind = 'question' | 'retry' | 'confirm' | 'ready' | 'complete'
@@ -40,19 +55,25 @@ export interface Turn {
   offerManual: boolean
   /** fields updated by this answer (for UI highlight) */
   updated: string[]
+  /** what the AI/browser heard, shown for correction */
+  heard?: string
+  /** accepted but with medium confidence: UI asks the farmer to check it */
+  needsCheck?: boolean
 }
 
-export function createSession(language: Language = 'mr-IN'): Session {
-  return { language, step: 'language', data: {}, completed: [], attempts: 0, pendingVillage: null, pendingArea: null, pendingUnit: null, returnToConfirm: false, languageChosen: false }
+/** The language is chosen on the consent screen before the call, so the conversation starts at the village question. */
+export function createSession(language: Language = 'en-IN', area: AreaCtx | null = null): Session {
+  return { language, step: 'village', data: {}, completed: [], attempts: 0, pendingVillage: null, pendingArea: null, pendingUnit: null, returnToConfirm: false, languageChosen: true, area, candidates: [] }
 }
 
-const clone = (s: Session): Session => ({ ...s, data: { ...s.data }, completed: [...s.completed] })
+const clone = (s: Session): Session => ({ ...s, data: { ...s.data }, completed: [...s.completed], candidates: [...(s.candidates ?? [])] })
 
 function questionFor(s: Session): string {
-  const P = PROMPTS[s.language]
+  const P = getPrompts(s.language)
   switch (s.step) {
     case 'language': return P.language
     case 'village': return P.village
+    case 'villagePick': return P.villagePick(s.candidates.map((c) => c.name).join('; '))
     case 'villageConfirm': return P.villageConfirm(s.pendingVillage ?? '')
     case 'machinery': return P.machinery
     case 'operation': return P.operation
@@ -71,7 +92,7 @@ function questionFor(s: Session): string {
 }
 
 function exampleFor(s: Session): string {
-  const P = PROMPTS[s.language]
+  const P = getPrompts(s.language)
   switch (s.step) {
     case 'village': return P.villageEx
     case 'machinery': return P.machineryEx
@@ -88,7 +109,7 @@ function exampleFor(s: Session): string {
 function makeTurn(s: Session, say: string, kind: TurnKind, updated: string[] = []): Turn {
   return {
     session: s, say, kind, step: s.step, updated,
-    choices: choicesFor(s.step, s.language, { pendingArea: s.pendingArea, needsUnitOnly: !!s.pendingUnit && s.pendingArea == null }),
+    choices: choicesFor(s.step, s.language, { pendingArea: s.pendingArea, needsUnitOnly: !!s.pendingUnit && s.pendingArea == null, candidates: s.candidates }),
     offerManual: s.attempts >= 2,
   }
 }
@@ -99,8 +120,8 @@ export function currentTurn(s: Session): Turn {
   return makeTurn(s, questionFor(s), kind)
 }
 
-export function start(language: Language = 'mr-IN'): Turn {
-  return currentTurn(createSession(language))
+export function start(language: Language = 'en-IN', area: AreaCtx | null = null): Turn {
+  return currentTurn(createSession(language, area))
 }
 
 function nextStep(s: Session): StepId {
@@ -111,18 +132,18 @@ function nextStep(s: Session): StepId {
 
 function advance(s: Session, updated: string[], ack = true): Turn {
   s.attempts = 0
-  s.pendingVillage = null; s.pendingArea = null; s.pendingUnit = null
+  s.pendingVillage = null; s.pendingArea = null; s.pendingUnit = null; s.candidates = []
   if (!s.completed.includes(s.step) && COLLECT_ORDER.includes(s.step)) s.completed.push(s.step)
   s.step = nextStep(s)
   s.returnToConfirm = false
-  const P = PROMPTS[s.language]
+  const P = getPrompts(s.language)
   const q = questionFor(s)
   return makeTurn(s, ack && s.step !== 'confirm' ? `${P.ack} ${q}` : q, s.step === 'confirm' ? 'confirm' : 'question', updated)
 }
 
 function retry(s: Session, reasonText?: string): Turn {
   s.attempts += 1
-  const P = PROMPTS[s.language]
+  const P = getPrompts(s.language)
   const parts = [reasonText ?? P.retryIntro]
   parts.push(questionFor(s))
   const ex = exampleFor(s)
@@ -135,7 +156,7 @@ function retry(s: Session, reasonText?: string): Turn {
 export function noInput(session: Session): Turn {
   const s = clone(session)
   s.attempts += 1
-  const P = PROMPTS[s.language]
+  const P = getPrompts(s.language)
   const say = [P.noInput, s.attempts >= 2 ? P.useButtons : ''].filter(Boolean).join(' ')
   return makeTurn(s, say, 'retry')
 }
@@ -153,14 +174,14 @@ export function editField(session: Session, field: FieldKey): Turn {
   const map: Record<FieldKey, StepId> = { village: 'village', machineryType: 'machinery', operation: 'operation', land: 'landArea', requiredDate: 'requiredDate', urgency: 'urgency', budgetAmount: 'budget', farmerName: 'farmerName' }
   s.step = map[field]
   s.completed = s.completed.filter((x) => x !== s.step)
-  s.attempts = 0; s.pendingVillage = null; s.pendingArea = null; s.pendingUnit = null
+  s.attempts = 0; s.pendingVillage = null; s.pendingArea = null; s.pendingUnit = null; s.candidates = []
   s.returnToConfirm = true
   return currentTurn(s)
 }
 
-export function answer(session: Session, text: string, now: Date = new Date()): Turn {
+export function answer(session: Session, text: string, now: Date = new Date(), ctx?: VillageContext, hints?: { villageNames?: string[] }): Turn {
   const s = clone(session)
-  const P = PROMPTS[s.language]
+  const P = getPrompts(s.language)
   const raw = (text ?? '').trim()
   if (!raw) return noInput(session)
 
@@ -172,14 +193,44 @@ export function answer(session: Session, text: string, now: Date = new Date()): 
       return advance(s, ['language'], false)
     }
     case 'village': {
-      const r = extractVillage(raw)
-      if (r.status === 'matched') { s.data.village = r.village.name; s.data.villageMatched = true; return advance(s, ['village']) }
-      if (r.status === 'unmatched') { s.pendingVillage = r.raw; s.step = 'villageConfirm'; s.attempts = 0; return makeTurn(s, questionFor(s), 'question') }
+      // Final matching is ALWAYS against the official sub-district list; the spoken/typed text (or Gemini's
+      // normalisation of it) only provides search terms. Several matches => the farmer chooses.
+      const cleaned = cleanVillageText(raw)
+      if (!cleaned) return retry(s)
+      const cands = ctx && s.area ? matchVillage(ctx.villages, [cleaned, ...(hints?.villageNames ?? [])]) : []
+      const top = cands[0]
+      if (top && top.how === 'exact' && (cands.length === 1 || cands[1].score < 100)) return chooseVillage(s, top.village)
+      if (cands.length) {
+        s.candidates = cands.slice(0, 5).map((c) => ({ code: c.village.code, name: c.village.name, local: c.village.local, sub: s.area?.subDistrictName }))
+        s.step = 'villagePick'; s.attempts = 0
+        return makeTurn(s, questionFor(s), 'question')
+      }
+      s.pendingVillage = cleaned; s.step = 'villageConfirm'; s.attempts = 0
+      return makeTurn(s, questionFor(s), 'question')
+    }
+    case 'villagePick': {
+      const m = /^v:(\d+)$/.exec(raw)
+      const byCode = m ? s.candidates.find((c) => c.code === Number(m[1])) : undefined
+      if (byCode && ctx) { const v = ctx.villages.find((x) => x.code === byCode.code); if (v) return chooseVillage(s, v) }
+      if (extractYesNo(raw) === 'no' || /^(none|none of these)$/i.test(raw)) { s.step = 'village'; s.candidates = []; s.attempts = 0; return makeTurn(s, `${P.ack} ${P.village}`, 'question') }
+      // maybe the farmer repeated one of the names: narrow within the offered candidates only
+      if (ctx) {
+        const offered = ctx.villages.filter((v) => s.candidates.some((c) => c.code === v.code))
+        const again = matchVillage(offered, [raw, ...(hints?.villageNames ?? [])])
+        if (again.length === 1 || (again[0] && again[0].how === 'exact' && again[1]?.score !== again[0].score)) return chooseVillage(s, again[0].village)
+      }
       return retry(s)
     }
     case 'villageConfirm': {
       const yn = extractYesNo(raw)
-      if (yn === 'yes') { s.data.village = s.pendingVillage ?? undefined; s.data.villageMatched = false; s.step = 'village'; return advance(s, ['village']) }
+      if (yn === 'yes') {
+        if (!s.area) return retry(s)
+        const name = (s.pendingVillage ?? '').trim()
+        if (name.length < 2) return retry(s)
+        s.data.village = name; s.data.villageLabel = `${name} (${s.area.subDistrictName}, ${s.area.districtName}) – to be checked`; s.data.villageMatched = false
+        s.data.place = { ...s.area, villageCode: null, villageName: name, villageNameLocal: null, villageListed: false }
+        s.step = 'village'; return advance(s, ['village'])
+      }
       if (yn === 'no') { s.step = 'village'; s.pendingVillage = null; s.attempts = 0; return makeTurn(s, `${P.ack} ${P.village}`, 'question') }
       return retry(s)
     }
@@ -246,15 +297,72 @@ export function answer(session: Session, text: string, now: Date = new Date()): 
   }
 }
 
+
+function chooseVillage(s: Session, v: Village): Turn {
+  if (!s.area) return retry(s)
+  s.data.village = v.name
+  s.data.villageLabel = `${v.name} (${s.area.subDistrictName}, ${s.area.districtName})`
+  s.data.villageMatched = true
+  s.data.place = { ...s.area, villageCode: v.code, villageName: v.name, villageNameLocal: v.local || null, villageListed: true }
+  s.step = 'village'
+  return advance(s, ['village'])
+}
+
+/** Direct pick from the on-screen official list. Same result as the spoken path. */
+export function answerVillage(session: Session, v: Village): Turn {
+  const s = clone(session)
+  s.step = 'village'
+  return chooseVillage(s, v)
+}
+/** "My village is not listed": keeps the typed name and flags the request for administrator review. */
+export function answerUnlisted(session: Session, name: string): Turn {
+  const s = clone(session)
+  s.step = 'villageConfirm'; s.pendingVillage = name.trim()
+  return answer(s, 'yes')
+}
+
+/** Which AI field (if any) corresponds to the current step. farmerName is deliberately absent: names are never sent to Gemini. */
+export function aiFieldFor(step: StepId): AiField | null {
+  switch (step) {
+    case 'village': case 'villagePick': return 'village'
+    case 'machinery': return 'machinery'
+    case 'operation': return 'operation'
+    case 'landArea': return 'land'
+    case 'requiredDate': return 'date'
+    case 'urgency': return 'urgency'
+    case 'budget': return 'budget'
+    case 'villageConfirm': case 'confirm': return 'yesNo'
+    default: return null
+  }
+}
+
+/**
+ * Apply a Gemini interpretation. The model only SUGGESTS a normalised value; the same deterministic parsers/validators
+ * as for typed text decide whether it is acceptable, and anything doubtful goes back to the farmer for correction.
+ */
+export function answerInterpreted(session: Session, i: Interpretation, now: Date = new Date(), ctx?: VillageContext): Turn {
+  const field = aiFieldFor(session.step)
+  const P = getPrompts(session.language)
+  const asRetry = (reason?: string): Turn => { const t = retry(clone(session), reason); return { ...t, heard: i.transcript } }
+  if (!field || i.field !== field) return asRetry()
+  if (i.needsClarification || i.confidence < MIN_CONFIDENCE || !i.normalizedValue) {
+    // alternatives become buttons for closed-choice fields; otherwise the transcript is shown for correction
+    return asRetry(P.retryIntro)
+  }
+  const t = answer(session, i.normalizedValue, now, ctx, { villageNames: [i.village?.latin ?? '', i.village?.native ?? '', i.transcript].filter(Boolean) })
+  const accepted = t.session !== undefined && (t.kind !== 'retry')
+  return { ...t, heard: i.transcript, needsCheck: accepted && i.confidence < CHECK_CONFIDENCE }
+}
+
 /** Button press – same code path as speech via canonical English phrases. */
-export function answerChoice(session: Session, value: string, now: Date = new Date()): Turn {
+export function answerChoice(session: Session, value: string, now: Date = new Date(), ctx?: VillageContext): Turn {
   if (session.step === 'confirm' && value === 'no') return answer(session, 'no', now)
-  return answer(session, value, now)
+  return answer(session, value, now, ctx)
 }
 
 export function isComplete(s: Session): boolean {
   const d = s.data
-  return !!(d.village && d.machineryType && d.operation && d.landArea && d.landUnit && d.requiredDate && d.urgency)
+  return !!(d.place && d.village && d.machineryType && d.operation && d.landArea && d.landUnit && d.requiredDate && d.urgency)
 }
 
 /** Convert confirmed session data into the shared request shape (never invents missing fields). */
@@ -264,7 +372,7 @@ export function toRequestInput(s: Session, source: 'browser_voice' | 'manual_web
   return {
     source, language: s.language,
     farmerName: d.farmerName ?? null,
-    village: d.village!, villageMatched: d.villageMatched ?? false,
+    place: d.place!, village: d.place!.villageName, villageMatched: d.place!.villageListed,
     landmark: null,
     machineryType: d.machineryType!, operation: d.operation!,
     landArea: d.landArea!, landUnit: d.landUnit!,
@@ -276,7 +384,7 @@ export function toRequestInput(s: Session, source: 'browser_voice' | 'manual_web
 
 export function completionTurn(session: Session): Turn {
   const s = clone(session); s.step = 'done'
-  return makeTurn(s, PROMPTS[s.language].completed, 'complete')
+  return makeTurn(s, getPrompts(s.language).completed, 'complete')
 }
 
 export { summaryRows }

@@ -5,7 +5,8 @@ import {
 import type { Feedback, NewRequestInput, ServiceRequest } from '../../types/request'
 import type { Equipment } from '../../types/equipment'
 import type { UserProfile } from '../../types/provider'
-import { validateNewRequest } from '../../features/requests/requestValidation'
+import { validateNewRequest, firstValidationMessage } from '../../features/requests/requestValidation'
+import { migrateEquipment, migrateProfile, migrateRequest } from '../../features/location/migration'
 import { StoreError, type DataStore, type ErrCb } from '../repositories/types'
 import { firebase } from './firebaseConfig'
 
@@ -26,9 +27,10 @@ async function wrap<T>(p: Promise<T>): Promise<T> {
 const withTimeout = <T,>(p: Promise<T>, msg: string, t = 15000): Promise<T> =>
   Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new StoreError('network', msg)), t))])
 
-const toRequest = (id: string, d: DocumentData): ServiceRequest => ({ ...(d as ServiceRequest), id, createdAt: ms(d.createdAt), updatedAt: ms(d.updatedAt), declinedProviderUids: d.declinedProviderUids ?? [] })
-const toEquipment = (id: string, d: DocumentData): Equipment => ({ ...(d as Equipment), id, createdAt: ms(d.createdAt), updatedAt: ms(d.updatedAt) })
-const toProfile = (id: string, d: DocumentData): UserProfile => ({ ...(d as UserProfile), uid: id, createdAt: ms(d.createdAt) })
+// Old documents (no `place`, or the retired 'reviewing' status) are normalised on read; nothing is rewritten in Firestore.
+const toRequest = (id: string, d: DocumentData): ServiceRequest => migrateRequest({ ...(d as ServiceRequest), id, createdAt: ms(d.createdAt), updatedAt: ms(d.updatedAt), declinedProviderUids: d.declinedProviderUids ?? [] })
+const toEquipment = (id: string, d: DocumentData): Equipment => migrateEquipment({ ...(d as Equipment), id, createdAt: ms(d.createdAt), updatedAt: ms(d.updatedAt) })
+const toProfile = (id: string, d: DocumentData): UserProfile => migrateProfile({ ...(d as UserProfile), uid: id, createdAt: ms(d.createdAt) })
 const toFeedback = (id: string, d: DocumentData): Feedback => ({ ...(d as Feedback), id, createdAt: ms(d.createdAt) })
 
 function listen<T>(q: Query, map: (id: string, d: DocumentData) => T, cb: (v: T[]) => void, onError?: ErrCb) {
@@ -49,6 +51,7 @@ export function createFirestoreStore(): DataStore {
       let open: ServiceRequest[] = []
       let mine: ServiceRequest[] = []
       const push = () => { const m = new Map<string, ServiceRequest>(); [...open, ...mine].forEach((r) => m.set(r.id, r)); cb([...m.values()]) }
+      // 'reviewing' is retired but may still exist on old documents, so the query keeps accepting it
       const u1 = listen(query(col(staffDb, 'serviceRequests'), where('status', 'in', ['open', 'reviewing'])), toRequest, (v) => { open = v; push() }, onError)
       const u2 = listen(query(col(staffDb, 'serviceRequests'), where('assignedProviderUid', '==', scope.uid)), toRequest, (v) => { mine = v; push() }, onError)
       return () => { u1(); u2() }
@@ -56,12 +59,12 @@ export function createFirestoreStore(): DataStore {
 
     async createRequest(input: NewRequestInput, farmerUid, requestId) {
       const errs = validateNewRequest(input)
-      if (Object.keys(errs).length) throw new StoreError('invalid', Object.values(errs)[0] as string)
+      if (Object.keys(errs).length) throw new StoreError('invalid', firstValidationMessage(errs) ?? 'Invalid request')
       // Deterministic id => a retry after a timeout can never create a duplicate document.
       const ref = requestId ? doc(col(farmerDb, 'serviceRequests'), requestId) : doc(col(farmerDb, 'serviceRequests'))
       const data = {
         farmerUid, farmerName: input.farmerName ?? null, source: input.source, language: input.language,
-        village: input.village.trim(), villageMatched: input.villageMatched, landmark: input.landmark ?? null, location: null,
+        place: input.place, village: input.place.villageName.trim(), villageMatched: input.place.villageListed, placeReview: input.place.villageListed ? null : 'pending', landmark: input.landmark ?? null, location: null,
         machineryType: input.machineryType, operation: input.operation, landArea: input.landArea, landUnit: input.landUnit,
         requiredDate: input.requiredDate, dateNote: input.dateNote ?? null, urgency: input.urgency,
         budgetAmount: input.budgetAmount ?? null, budgetCurrency: 'INR', notes: input.notes ?? null,
@@ -76,6 +79,10 @@ export function createFirestoreStore(): DataStore {
     async cancelRequest(id, actor) {
       const db = actor.role === 'admin' ? staffDb : farmerDb
       await wrap(updateDoc(doc(db, 'serviceRequests', id), { status: 'cancelled', updatedAt: serverTimestamp() }))
+    },
+
+    async reviewPlace(id, status) {
+      await wrap(updateDoc(doc(staffDb, 'serviceRequests', id), { placeReview: status, updatedAt: serverTimestamp() }))
     },
 
     async submitQuote(id, provider, amount, message) {
@@ -124,6 +131,9 @@ export function createFirestoreStore(): DataStore {
       return listen(query(col(farmerDb, 'equipment'), where('ownerApproved', '==', true)), toEquipment, cb, onError)
     },
     async saveEquipment(owner, input, id) {
+      if (!input.place || !input.serviceAreas?.length) throw new StoreError('invalid', 'Choose where the machinery is based and at least one service area')
+      // old readers still use the name fields, so they are kept in sync with the LGD place/areas
+      input = { ...input, village: input.place.villageName, serviceVillages: input.serviceAreas.filter((a) => a.level === 'village' && a.villageName).map((a) => a.villageName as string) }
       const base = { ...input, ownerUid: owner.uid, ownerName: owner.name, ownerApproved: true, updatedAt: serverTimestamp() }
       if (id) await wrap(updateDoc(doc(staffDb, 'equipment', id), { ...input, ownerName: owner.name, updatedAt: serverTimestamp() }))
       else await wrap(addDoc(col(staffDb, 'equipment'), { ...base, createdAt: serverTimestamp() }))

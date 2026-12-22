@@ -1,7 +1,8 @@
 import type { Operation, ServiceRequest, Urgency } from '../../types/request'
 import type { Equipment } from '../../types/equipment'
 import { MACHINERY } from '../../data/machineryCategories'
-import { villageDistanceKm } from '../../utils/distanceUtils'
+import { placeDistanceKm } from '../../utils/distanceUtils'
+import { bestCoverage, placeOf, sameVillage as samePlaceVillage } from '../location/place'
 
 export interface MatchResult {
   request: ServiceRequest
@@ -14,7 +15,6 @@ export interface MatchResult {
 }
 
 const URGENCY_BONUS: Record<Urgency, number> = { normal: 0, high: 8, emergency: 16 }
-const sameVillage = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
 
 export function operationCompatible(machinery: Equipment['machineryType'], op: Operation): boolean {
   const m = MACHINERY.find((x) => x.id === machinery)
@@ -42,13 +42,19 @@ export function matchRequestToEquipment(r: ServiceRequest, e: Equipment): MatchR
   if (availableOnDate) { score += 20; reasons.push('Listed as available on the required date') }
   else reasons.push(e.availabilityStatus === 'available' ? 'Outside your availability window' : 'Marked unavailable')
 
-  const dist = villageDistanceKm(e.village, r.village)
-  const serves = e.serviceVillages.some((v) => sameVillage(v, r.village))
-  if (sameVillage(e.village, r.village)) { score += 20; reasons.push('Same village') }
-  else if (serves) { score += 15; reasons.push('In your service villages') }
-  else if (dist !== null && dist <= 10) { score += 12; reasons.push(`About ${Math.round(dist)} km between village centres`) }
-  else if (dist !== null && dist <= 25) { score += 5; reasons.push(`About ${Math.round(dist)} km between village centres`) }
-  else if (dist === null) reasons.push('Distance unknown (village not in dataset) – matched by name only')
+  // Location is matched by LGD codes only – never by village name, because names repeat across India.
+  const rp = placeOf(r); const ep = placeOf(e)
+  const dist = placeDistanceKm(ep, rp)
+  const cover = bestCoverage(e.serviceAreas, rp)
+  if (samePlaceVillage(ep, rp)) { score += 20; reasons.push('Same village') }
+  else if (cover === 3) { score += 17; reasons.push('Village is in your service areas') }
+  else if (cover === 2) { score += 14; reasons.push('Same sub-district as one of your service areas') }
+  else if (cover === 1) { score += 8; reasons.push('Same district as one of your service areas') }
+  else if (dist !== null && dist <= 10) { score += 12; reasons.push(`About ${Math.round(dist)} km between village centres (approximate)`) }
+  else if (dist !== null && dist <= 25) { score += 5; reasons.push(`About ${Math.round(dist)} km between village centres (approximate)`) }
+  else if (ep.subDistrictCode === rp.subDistrictCode && ep.districtCode === rp.districtCode) { score += 6; reasons.push('Same sub-district') }
+  else if (ep.districtCode === rp.districtCode && ep.stateCode === rp.stateCode) { score += 2; reasons.push('Same district') }
+  else reasons.push('Outside your service areas – distance unknown')
 
   score += URGENCY_BONUS[r.urgency]
   if (r.urgency !== 'normal') reasons.push(r.urgency === 'emergency' ? 'Emergency priority' : 'Urgent priority')
@@ -56,7 +62,7 @@ export function matchRequestToEquipment(r: ServiceRequest, e: Equipment): MatchR
   return { request: r, equipment: e, score, reasons, distanceKm: dist, availableOnDate }
 }
 
-export const CLAIMABLE_STATUSES: ServiceRequest['status'][] = ['open', 'reviewing']
+export const CLAIMABLE_STATUSES: ServiceRequest['status'][] = ['open']
 
 /**
  * Requests a provider could respond to, best match first. Only unassigned requests the provider has

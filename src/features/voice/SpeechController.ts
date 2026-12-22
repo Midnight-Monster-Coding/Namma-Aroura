@@ -4,9 +4,14 @@
  * can implement the same interface and reuse the same ConversationEngine unchanged.
  */
 import type { Language } from '../../types/request'
+import { getLanguage } from '../../i18n/languages/registry'
+
+/** Locale string the browser expects for a language (e.g. Nepali = ne-NP). Falls back to the registry id. */
+export const browserTtsLocale = (l: Language): string => getLanguage(l).tts.browser.locale ?? l
+export const browserSttLocale = (l: Language): string | null => { const c = getLanguage(l).stt.browser; return c.status === 'unavailable' ? null : c.locale ?? l }
 
 export interface SpeechAdapter {
-  speak(text: string, language: string): Promise<void>
+  speak(text: string, language: string): Promise<boolean>
   listen(language: string): Promise<string>
   stop(): void
 }
@@ -37,7 +42,8 @@ export const isSynthesisSupported = () => typeof window !== 'undefined' && 'spee
 
 const prefix = (l: string) => l.toLowerCase().replace('_', '-').split('-')[0]
 
-export interface VoiceAvailability { exact: boolean; fallbackLang: Language | null; voiceName: string | null }
+/** `exact` = a voice for exactly this language exists on the device. There is no cross-language fallback any more. */
+export interface VoiceAvailability { exact: boolean; voiceName: string | null }
 
 export class BrowserSpeechAdapter implements SpeechAdapter {
   voices: SpeechSynthesisVoice[] = []
@@ -66,28 +72,23 @@ export class BrowserSpeechAdapter implements SpeechAdapter {
     return this.voices.find((v) => norm(v.lang) === norm(lang)) ?? this.voices.find((v) => prefix(v.lang) === prefix(lang)) ?? null
   }
 
-  /** Marathi voices are often missing; Hindi voices can read Devanagari, so use them as a labelled fallback. */
+  /** Exact-language voices only. A Marathi question is never silently read by a Hindi voice. */
   availability(lang: Language): VoiceAvailability {
-    const exact = this.voiceFor(lang)
-    if (exact) return { exact: true, fallbackLang: null, voiceName: exact.name }
-    if (lang === 'mr-IN') {
-      const hi = this.voiceFor('hi-IN')
-      if (hi) return { exact: false, fallbackLang: 'hi-IN', voiceName: hi.name }
-    }
-    return { exact: false, fallbackLang: null, voiceName: null }
+    const exact = this.voiceFor(browserTtsLocale(lang))
+    return exact ? { exact: true, voiceName: exact.name } : { exact: false, voiceName: null }
   }
 
-  speak(text: string, language: string): Promise<void> {
+  /** Speaks only if a voice for this exact language exists. Resolves true when it actually spoke. */
+  speak(text: string, language: string): Promise<boolean> {
     this.cancelSpeech()
-    if (!isSynthesisSupported() || !text.trim()) return Promise.resolve()
-    const av = this.availability(language as Language)
-    const voice = av.exact ? this.voiceFor(language) : av.fallbackLang ? this.voiceFor(av.fallbackLang) : null
-    if (!voice) return Promise.resolve() // no suitable voice: caller shows the text prominently
-    return new Promise<void>((resolve) => {
+    if (!isSynthesisSupported() || !text.trim()) return Promise.resolve(false)
+    const voice = this.voiceFor(browserTtsLocale(language as Language))
+    if (!voice) return Promise.resolve(false) // no voice for this language: the caller shows the text and offers alternatives
+    return new Promise<boolean>((resolve) => {
       const u = new SpeechSynthesisUtterance(text)
       u.voice = voice; u.lang = voice.lang; u.rate = 0.9; u.pitch = 1
       let finished = false
-      const done = () => { if (finished) return; finished = true; clearTimeout(guard); this.speakResolve = null; resolve() }
+      const done = () => { if (finished) return; finished = true; clearTimeout(guard); this.speakResolve = null; resolve(true) }
       this.speakResolve = done
       u.onend = done; u.onerror = done
       // Chrome sometimes never fires onend for long utterances: watchdog based on text length.

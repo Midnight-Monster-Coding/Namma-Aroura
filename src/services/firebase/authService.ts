@@ -41,7 +41,7 @@ export function createFirebaseAuth(): AuthService {
       let cred
       try { cred = await createUserWithEmailAndPassword(staffAuth, input.email.trim(), input.password) } catch (e) { throw mapAuthError(e) }
       const profile: Omit<UserProfile, 'createdAt'> & { createdAt: unknown } = {
-        uid: cred.user.uid, displayName: input.displayName, email: input.email.trim(), role: 'provider', village: input.village,
+        uid: cred.user.uid, displayName: input.displayName, email: input.email.trim(), role: 'provider', village: input.place.villageName, place: input.place, serviceAreas: input.serviceAreas,
         businessName: input.businessName, phoneNumber: input.phoneNumber, serviceArea: input.serviceArea, description: input.description,
         approvalStatus: 'pending', createdAt: serverTimestamp(),
       }

@@ -5,3 +5,14 @@ dist
 .env.*.local
 .firebase
 *.log
+
+# secrets: never commit these (Firebase client config in .env.local is not a secret key, but everything below is)
+.env.*
+!.env.example
+serviceAccount*.json
+*-firebase-adminsdk-*.json
+*.pem
+*.p12
+.runtimeconfig.json
+firebase-debug.log*
+rules-tests/node_modules

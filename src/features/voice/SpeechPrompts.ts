@@ -6,6 +6,9 @@ export interface Prompts {
   language: string
   village: string; villageEx: string
   villageConfirm: (raw: string) => string
+  villagePick: (names: string) => string
+  villageNone: string
+  villageList: string
   machinery: string; machineryEx: string
   operation: string; operationEx: string
   land: string; landEx: string
@@ -35,10 +38,11 @@ export interface Prompts {
   rupees: string
 }
 
-export const PROMPTS: Record<Language, Prompts> = {
+export const PROMPTS: Partial<Record<Language, Prompts>> & { 'en-IN': Prompts } = {
   'mr-IN': {
     language: 'नमस्कार! मी Namma Aroura आहे. तुम्हाला कोणत्या भाषेत बोलायचे आहे? मराठी, हिंदी, इंग्रजी, कन्नड किंवा बंगाली?',
-    village: 'तुमचे गाव कोणते?', villageEx: 'उदाहरणार्थ: जुन्नर किंवा नारायणगाव.',
+    village: 'तुमचे गाव कोणते?', villageEx: 'फक्त गावाचे नाव सांगा.',
+    villagePick: (n) => `मला ही गावे सापडली: ${n}. यापैकी तुमचे कोणते? बटण दाबा किंवा "यापैकी नाही" म्हणा.`, villageNone: 'यापैकी नाही', villageList: 'यादीतून गाव निवडा',
     villageConfirm: (r) => `तुम्ही "${r}" म्हणालात. हे गाव आमच्या यादीत सापडले नाही. हेच गाव बरोबर आहे का? हो किंवा नाही म्हणा.`,
     machinery: 'तुम्हाला कोणते शेतीचे यंत्र हवे आहे?', machineryEx: 'जसे की ट्रॅक्टर, रोटावेटर, हार्वेस्टर किंवा फवारणी यंत्र.',
     operation: 'या यंत्राने कोणते काम करायचे आहे?', operationEx: 'जसे की नांगरणी, पेरणी, कापणी किंवा फवारणी.',
@@ -68,7 +72,8 @@ export const PROMPTS: Record<Language, Prompts> = {
   },
   'hi-IN': {
     language: 'नमस्ते! मैं Namma Aroura हूँ। आप किस भाषा में बात करना चाहेंगे? मराठी, हिंदी, अंग्रेज़ी, कन्नड़ या बंगाली?',
-    village: 'आपका गाँव कौन सा है?', villageEx: 'उदाहरण: जुन्नर या नारायणगांव।',
+    village: 'आपका गाँव कौन सा है?', villageEx: 'बस गाँव का नाम बोलिए।',
+    villagePick: (n) => `मुझे ये गाँव मिले: ${n}। इनमें से आपका कौन सा है? बटन दबाएँ या "इनमें से कोई नहीं" बोलें।`, villageNone: 'इनमें से कोई नहीं', villageList: 'सूची से गाँव चुनें',
     villageConfirm: (r) => `आपने "${r}" कहा। यह गाँव हमारी सूची में नहीं मिला। क्या यही गाँव सही है? हाँ या नहीं बोलिए।`,
     machinery: 'आपको कौन सी कृषि मशीन चाहिए?', machineryEx: 'जैसे ट्रैक्टर, रोटावेटर, हार्वेस्टर या स्प्रेयर।',
     operation: 'इस मशीन से कौन सा काम करना है?', operationEx: 'जैसे जुताई, बुवाई, कटाई या छिड़काव।',
@@ -98,7 +103,8 @@ export const PROMPTS: Record<Language, Prompts> = {
   },
   'en-IN': {
     language: 'Hello! I am Namma Aroura. Which language would you like to use? Marathi, Hindi, English, Kannada or Bengali?',
-    village: 'Which is your village?', villageEx: 'For example: Junnar or Narayangaon.',
+    village: 'Which is your village?', villageEx: 'Just say the name of the village.',
+    villagePick: (n) => `I found these villages: ${n}. Which one is yours? Tap it, or say "none of these".`, villageNone: 'None of these', villageList: 'Choose the village from a list',
     villageConfirm: (r) => `You said "${r}". I could not find this village in our list. Is that the correct village? Say yes or no.`,
     machinery: 'Which farm machinery do you need?', machineryEx: 'For example: tractor, rotavator, harvester or sprayer.',
     operation: 'What work do you want to do with it?', operationEx: 'For example: ploughing, sowing, harvesting or spraying.',
@@ -128,7 +134,8 @@ export const PROMPTS: Record<Language, Prompts> = {
   },
   'kn-IN': {
     language: 'ನಮಸ್ಕಾರ! ನಾನು Namma Aroura. ನೀವು ಯಾವ ಭಾಷೆಯಲ್ಲಿ ಮಾತನಾಡಲು ಬಯಸುತ್ತೀರಿ? ಕನ್ನಡ, ಬಂಗಾಳಿ, ಮರಾಠಿ, ಹಿಂದಿ ಅಥವಾ ಇಂಗ್ಲಿಷ್?',
-    village: 'ನಿಮ್ಮ ಊರು ಯಾವುದು?', villageEx: 'ಉದಾಹರಣೆ: ಜುನ್ನರ್ ಅಥವಾ ನಾರಾಯಣಗಾವ್.',
+    village: 'ನಿಮ್ಮ ಊರು ಯಾವುದು?', villageEx: 'ಊರಿನ ಹೆಸರನ್ನು ಮಾತ್ರ ಹೇಳಿ.',
+    villagePick: (n) => `ನನಗೆ ಈ ಊರುಗಳು ಸಿಕ್ಕಿವೆ: ${n}. ಇವುಗಳಲ್ಲಿ ನಿಮ್ಮದು ಯಾವುದು? ಬಟನ್ ಒತ್ತಿ ಅಥವಾ "ಇವುಗಳಲ್ಲಿ ಯಾವುದೂ ಅಲ್ಲ" ಎಂದು ಹೇಳಿ.`, villageNone: 'ಇವುಗಳಲ್ಲಿ ಯಾವುದೂ ಅಲ್ಲ', villageList: 'ಪಟ್ಟಿಯಿಂದ ಊರು ಆಯ್ಕೆಮಾಡಿ',
     villageConfirm: (r) => `ನೀವು "${r}" ಎಂದಿರಿ. ಈ ಊರು ನಮ್ಮ ಪಟ್ಟಿಯಲ್ಲಿ ಸಿಗಲಿಲ್ಲ. ಇದೇ ಊರು ಸರಿಯೇ? ಹೌದು ಅಥವಾ ಇಲ್ಲ ಎಂದು ಹೇಳಿ.`,
     machinery: 'ನಿಮಗೆ ಯಾವ ಕೃಷಿ ಯಂತ್ರ ಬೇಕು?', machineryEx: 'ಉದಾಹರಣೆ: ಟ್ರ್ಯಾಕ್ಟರ್, ರೋಟಾವೇಟರ್, ಹಾರ್ವೆಸ್ಟರ್ ಅಥವಾ ಸಿಂಪರಣೆ ಯಂತ್ರ.',
     operation: 'ಈ ಯಂತ್ರದಿಂದ ಯಾವ ಕೆಲಸ ಮಾಡಬೇಕು?', operationEx: 'ಉದಾಹರಣೆ: ಉಳುಮೆ, ಬಿತ್ತನೆ, ಕೊಯ್ಲು ಅಥವಾ ಸಿಂಪರಣೆ.',
@@ -158,7 +165,8 @@ export const PROMPTS: Record<Language, Prompts> = {
   },
   'bn-IN': {
     language: 'নমস্কার! আমি Namma Aroura। আপনি কোন ভাষায় কথা বলতে চান? বাংলা, কন্নড়, মারাঠি, হিন্দি না ইংরেজি?',
-    village: 'আপনার গ্রাম কোনটি?', villageEx: 'উদাহরণ: জুন্নার বা নারায়ণগাঁও।',
+    village: 'আপনার গ্রাম কোনটি?', villageEx: 'শুধু গ্রামের নাম বলুন।',
+    villagePick: (n) => `আমি এই গ্রামগুলো পেয়েছি: ${n}। এগুলোর মধ্যে আপনার কোনটি? বোতাম চাপুন বা "কোনোটিই নয়" বলুন।`, villageNone: 'কোনোটিই নয়', villageList: 'তালিকা থেকে গ্রাম বেছে নিন',
     villageConfirm: (r) => `আপনি "${r}" বললেন। এই গ্রাম আমাদের তালিকায় পাওয়া যায়নি। এই গ্রামটিই কি ঠিক? হ্যাঁ বা না বলুন।`,
     machinery: 'আপনার কোন কৃষি যন্ত্র দরকার?', machineryEx: 'যেমন ট্র্যাক্টর, রোটাভেটর, হারভেস্টার বা স্প্রেয়ার।',
     operation: 'এই যন্ত্র দিয়ে কোন কাজ করবেন?', operationEx: 'যেমন চাষ, বপন, ফসল কাটা বা স্প্রে করা।',
@@ -188,7 +196,7 @@ export const PROMPTS: Record<Language, Prompts> = {
   },
 }
 
-export const FIELD_LABELS: Record<Language, Record<string, string>> = {
+export const FIELD_LABELS: Partial<Record<Language, Record<string, string>>> & { 'en-IN': Record<string, string> } = {
   'mr-IN': { village: 'गाव', machineryType: 'यंत्र', operation: 'काम', land: 'जमीन', requiredDate: 'तारीख', urgency: 'तातडी', budgetAmount: 'बजेट', farmerName: 'नाव' },
   'hi-IN': { village: 'गाँव', machineryType: 'मशीन', operation: 'काम', land: 'ज़मीन', requiredDate: 'तारीख', urgency: 'ज़रूरत', budgetAmount: 'बजट', farmerName: 'नाम' },
   'kn-IN': { village: 'ಊರು', machineryType: 'ಯಂತ್ರ', operation: 'ಕೆಲಸ', land: 'ಜಮೀನು', requiredDate: 'ದಿನಾಂಕ', urgency: 'ತುರ್ತು', budgetAmount: 'ಬಜೆಟ್', farmerName: 'ಹೆಸರು' },
@@ -196,21 +204,32 @@ export const FIELD_LABELS: Record<Language, Record<string, string>> = {
   'en-IN': { village: 'Village', machineryType: 'Machinery', operation: 'Operation', land: 'Land size', requiredDate: 'Required date', urgency: 'Urgency', budgetAmount: 'Budget', farmerName: 'Name' },
 }
 
+/**
+ * Language used to PHRASE questions. Only some languages have hand-written prompts. For every other language we use
+ * English text and say so on screen (voice.promptsEnglish) – we never borrow another Indian language silently.
+ */
+export const promptLang = (l: Language): Language => (PROMPTS[l] ? l : 'en-IN')
+export const hasPrompts = (l: Language) => !!PROMPTS[l]
+export const getPrompts = (l: Language): Prompts => PROMPTS[promptLang(l)] as Prompts
+export const getFieldLabels = (l: Language): Record<string, string> => FIELD_LABELS[l] ?? FIELD_LABELS['en-IN']
+/** Languages in which questions can be asked (and spoken) in the farmer's own language today. */
+export const PROMPT_LANGUAGES = (Object.keys(PROMPTS) as Language[])
+
 export const UI_TEXT = {
-  ack: (l: Language) => PROMPTS[l].ack,
+  ack: (l: Language) => getPrompts(l).ack,
 }
 
 export interface SummaryData {
-  village?: string; machineryType?: MachineryType; operation?: Operation
+  village?: string; villageLabel?: string; machineryType?: MachineryType; operation?: Operation
   landArea?: number; landUnit?: LandUnit; requiredDate?: string; dateNote?: 'within_few_days' | null
   urgency?: Urgency; budgetAmount?: number | null; farmerName?: string | null
 }
 
 export function summaryRows(l: Language, d: SummaryData): { key: string; label: string; value: string }[] {
-  const P = PROMPTS[l]
-  const L = FIELD_LABELS[l]
+  const P = getPrompts(l)
+  const L = getFieldLabels(l)
   return [
-    { key: 'village', label: L.village, value: d.village ?? '—' },
+    { key: 'village', label: L.village, value: d.villageLabel ?? d.village ?? '—' },
     { key: 'machineryType', label: L.machineryType, value: d.machineryType ? machineryLabel(d.machineryType, l) : '—' },
     { key: 'operation', label: L.operation, value: d.operation ? operationLabel(d.operation, l) : '—' },
     { key: 'land', label: L.land, value: d.landArea != null && d.landUnit ? `${d.landArea} ${d.landUnit === 'acre' ? P.acre : P.hectare}` : '—' },
@@ -222,7 +241,8 @@ export function summaryRows(l: Language, d: SummaryData): { key: string; label: 
 }
 
 export function spokenSummary(l: Language, d: SummaryData): string {
-  const P = PROMPTS[l]
-  const parts = summaryRows(l, d).map((r) => `${r.label}: ${r.value.replace('₹', '')}${r.key === 'budgetAmount' && d.budgetAmount != null ? ' ' + P.rupees : ''}`)
+  const P = getPrompts(l)
+  // The farmer's name is shown on screen but never read aloud: spoken text may be sent to a TTS service.
+  const parts = summaryRows(l, d).filter((r) => r.key !== 'farmerName').map((r) => `${r.label}: ${r.value.replace('₹', '')}${r.key === 'budgetAmount' && d.budgetAmount != null ? ' ' + P.rupees : ''}`)
   return `${P.summaryIntro} ${parts.join('. ')}.`
 }

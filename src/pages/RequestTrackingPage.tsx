@@ -14,7 +14,7 @@ const STEPS: { id: ServiceRequest['status']; label: string }[] = [
   { id: 'open', label: 'Request submitted' }, { id: 'quoted', label: 'Quote received' }, { id: 'accepted', label: 'Quote accepted' },
   { id: 'scheduled', label: 'Service scheduled' }, { id: 'in_progress', label: 'In progress' }, { id: 'completed', label: 'Completed' },
 ]
-const ORDER = ['open', 'reviewing', 'quoted', 'accepted', 'scheduled', 'in_progress', 'completed']
+const ORDER = ['open', 'quoted', 'accepted', 'scheduled', 'in_progress', 'completed']
 
 export default function RequestTrackingPage() {
   const { id } = useParams()
@@ -85,7 +85,7 @@ export default function RequestTrackingPage() {
         </section>
       )}
 
-      {['open', 'reviewing', 'quoted', 'accepted', 'scheduled'].includes(r.status) && <div><button className="btn secondary danger" onClick={() => setConfirmCancel(true)}>Cancel this request</button></div>}
+      {['open', 'quoted', 'accepted', 'scheduled'].includes(r.status) && <div><button className="btn secondary danger" onClick={() => setConfirmCancel(true)}>Cancel this request</button></div>}
       <ConfirmDialog open={confirmCancel} title="Cancel this request?" danger confirmLabel={busy ? 'Cancelling…' : 'Yes, cancel'} onConfirm={cancel} onCancel={() => setConfirmCancel(false)}>Providers will no longer see it.</ConfirmDialog>
       <p><Link to="/farmer">← My requests</Link></p>
     </div>

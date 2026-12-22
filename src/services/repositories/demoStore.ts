@@ -7,7 +7,8 @@ import type { Feedback, NewRequestInput, RequestStatus, ServiceRequest } from '.
 import type { Equipment, EquipmentInput } from '../../types/equipment'
 import type { ApprovalStatus, ProviderRegistrationInput, UserProfile } from '../../types/provider'
 import { buildDemoSeed, DEMO_ADMIN, DEMO_PROVIDER, DEMO_PROVIDER2 } from '../../data/demoData'
-import { validateNewRequest } from '../../features/requests/requestValidation'
+import { validateNewRequest, firstValidationMessage } from '../../features/requests/requestValidation'
+import { migrateEquipment, migrateProfile, migrateRequest } from '../../features/location/migration'
 import { StoreError, type AuthService, type DataStore, type StaffUser, type Unsub } from './types'
 
 const KEY = 'namma-aroura-demo-v1'
@@ -48,7 +49,11 @@ export function createDemoBackend(storage: Storage = (typeof localStorage !== 'u
   const load = (): DemoState => {
     try {
       const raw = storage.getItem(KEY)
-      if (raw) return JSON.parse(raw) as DemoState
+      if (raw) {
+        // older browsers hold pre-LGD data: migrate it in place (nothing is dropped)
+        const old = JSON.parse(raw) as DemoState
+        return { ...old, requests: old.requests.map(migrateRequest), equipment: old.equipment.map(migrateEquipment), profiles: old.profiles.map(migrateProfile) }
+      }
     } catch { /* corrupted storage -> reseed */ }
     const s = seed()
     try { storage.setItem(KEY, JSON.stringify(s)) } catch { /* storage unavailable: stay in memory */ }
@@ -83,17 +88,17 @@ export function createDemoBackend(storage: Storage = (typeof localStorage !== 'u
         const all = state.requests
         if (scope.role === 'admin') return all
         if (scope.role === 'farmer') return all.filter((r) => r.farmerUid === scope.uid)
-        return all.filter((r) => ['open', 'reviewing'].includes(r.status) || r.assignedProviderUid === scope.uid)
+        return all.filter((r) => ['open'].includes(r.status) || r.assignedProviderUid === scope.uid)
       }, cb)
     },
     async createRequest(input: NewRequestInput, farmerUid, requestId) {
       const errs = validateNewRequest(input, now())
-      if (Object.keys(errs).length) throw new StoreError('invalid', Object.values(errs)[0] as string)
+      if (Object.keys(errs).length) throw new StoreError('invalid', firstValidationMessage(errs) ?? 'Invalid request')
       const existing = requestId ? state.requests.find((r) => r.id === requestId) : undefined
       if (existing) return structuredClone(existing) // idempotent retry
       const t = now().getTime()
       const r: ServiceRequest = {
-        ...input, landmark: input.landmark ?? null, dateNote: input.dateNote ?? null, notes: input.notes ?? null,
+        ...input, village: input.place.villageName, villageMatched: input.place.villageListed, placeReview: input.place.villageListed ? null : 'pending', landmark: input.landmark ?? null, dateNote: input.dateNote ?? null, notes: input.notes ?? null,
         id: requestId ?? uid('req'), farmerUid, location: null, budgetCurrency: 'INR', status: 'open',
         assignedProviderUid: null, assignedProviderName: null, providerQuoteAmount: null, providerQuoteMessage: null,
         declinedProviderUids: [], createdAt: t, updatedAt: t,
@@ -105,7 +110,7 @@ export function createDemoBackend(storage: Storage = (typeof localStorage !== 'u
     async cancelRequest(id, actor) {
       const r = findReq(id)
       if (actor.role === 'farmer' && r.farmerUid !== actor.uid) throw new StoreError('permission', 'Not your request')
-      if (!['open', 'reviewing', 'quoted', 'accepted', 'scheduled'].includes(r.status)) throw new StoreError('conflict', 'This request can no longer be cancelled')
+      if (!['open', 'quoted', 'accepted', 'scheduled'].includes(r.status)) throw new StoreError('conflict', 'This request can no longer be cancelled')
       r.status = 'cancelled'; touch(r); save()
     },
     async submitQuote(id, provider, amount, message) {
@@ -114,7 +119,7 @@ export function createDemoBackend(storage: Storage = (typeof localStorage !== 'u
       if (!(amount > 0) || amount > 5_000_000) throw new StoreError('invalid', 'Enter a valid quotation amount')
       const r = findReq(id)
       // transaction body: check-then-write is atomic here (single-threaded); in Firestore it runs in runTransaction
-      if (!['open', 'reviewing'].includes(r.status) || r.assignedProviderUid) throw new StoreError('conflict', 'Another provider has already responded to this request')
+      if (!['open'].includes(r.status) || r.assignedProviderUid) throw new StoreError('conflict', 'Another provider has already responded to this request')
       if (r.declinedProviderUids.includes(provider.uid)) throw new StoreError('conflict', 'You declined this request')
       r.status = 'quoted'; r.assignedProviderUid = provider.uid; r.assignedProviderName = provider.name
       r.providerQuoteAmount = amount; r.providerQuoteMessage = message?.trim() || null; touch(r); save()
@@ -144,6 +149,12 @@ export function createDemoBackend(storage: Storage = (typeof localStorage !== 'u
       r.status = status; touch(r); save()
     },
 
+    async reviewPlace(id, status) {
+      const r = findReq(id)
+      if (r.placeReview !== 'pending') throw new StoreError('conflict', 'This request has no place waiting for review')
+      r.placeReview = status; touch(r); save()
+    },
+
     subscribeEquipment(scope, cb) {
       return watch(() => (scope.role === 'owner' ? state.equipment.filter((e) => e.ownerUid === scope.uid) : scope.role === 'admin' ? state.equipment : state.equipment.filter((e) => e.ownerApproved)), cb)
     },
@@ -151,6 +162,9 @@ export function createDemoBackend(storage: Storage = (typeof localStorage !== 'u
       const p = state.profiles.find((x) => x.uid === owner.uid)
       if (!p || p.approvalStatus !== 'approved') throw new StoreError('permission', 'Only approved providers can list machinery')
       if (!input.model.trim()) throw new StoreError('invalid', 'Machinery name/model is required')
+      if (!input.place) throw new StoreError('invalid', 'Choose where the machinery is based')
+      if (!input.serviceAreas?.length) throw new StoreError('invalid', 'Choose at least one service area')
+      input = { ...input, village: input.place.villageName, serviceVillages: input.serviceAreas.filter((a) => a.level === 'village' && a.villageName).map((a) => a.villageName as string) }
       if (!(input.rateAmount >= 0)) throw new StoreError('invalid', 'Rate must be zero or more')
       const t = now().getTime()
       if (id) {
@@ -226,7 +240,7 @@ export function createDemoBackend(storage: Storage = (typeof localStorage !== 'u
       if (input.password.length < 6) throw new StoreError('invalid', 'Password must be at least 6 characters')
       const id = uid('demo-prov')
       state.credentials.push({ uid: id, email: input.email.trim(), password: input.password })
-      state.profiles.push({ uid: id, displayName: input.displayName, email: input.email.trim(), role: 'provider', village: input.village, businessName: input.businessName, phoneNumber: input.phoneNumber, serviceArea: input.serviceArea, description: input.description, approvalStatus: 'pending', createdAt: now().getTime() })
+      state.profiles.push({ uid: id, displayName: input.displayName, email: input.email.trim(), role: 'provider', village: input.place.villageName, place: input.place, serviceAreas: input.serviceAreas, businessName: input.businessName, phoneNumber: input.phoneNumber, serviceArea: input.serviceArea, description: input.description, approvalStatus: 'pending', createdAt: now().getTime() })
       save(); storage.setItem(STAFF_KEY, id); emitStaff()
     },
     async logout() { storage.removeItem(STAFF_KEY); emitStaff() },

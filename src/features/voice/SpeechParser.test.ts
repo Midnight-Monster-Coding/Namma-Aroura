@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
   normalizeSpeechText, extractMachineryType, extractOperation, extractLandArea, extractLandUnit, parseLand,
-  extractRequiredDate, extractUrgency, extractBudget, extractVillage, extractYesNo, extractName, extractLanguage,
+  extractRequiredDate, extractUrgency, extractBudget, cleanVillageText, extractYesNo, extractName, extractLanguage,
 } from './SpeechParser'
 
 const NOW = new Date(2026, 11, 17, 10, 0, 0) // 17 Dec 2026 local
@@ -120,20 +120,18 @@ describe('extractBudget', () => {
   })
 })
 
-describe('extractVillage', () => {
-  it('matches known villages in several scripts', () => {
-    expect(extractVillage('जुन्नर')).toMatchObject({ status: 'matched', village: { name: 'Junnar' } })
-    expect(extractVillage('माझे गाव नारायणगाव आहे')).toMatchObject({ status: 'matched', village: { name: 'Narayangaon' } })
-    expect(extractVillage('I am from Otur')).toMatchObject({ status: 'matched', village: { name: 'Otur' } })
-    expect(extractVillage('alephata')).toMatchObject({ village: { name: 'Alephata' } })
+describe('cleanVillageText', () => {
+  it('strips filler words but never decides which village it is (matching uses the LGD list)', () => {
+    expect(cleanVillageText('माझे गाव शिवनेरीवाडी आहे')).toBe('शिवनेरीवाडी')
+    expect(cleanVillageText('my village is Kalamwadi')).toBe('kalamwadi')
+    expect(cleanVillageText('जुन्नर')).toBe('जुन्नर')
   })
-  it('keeps unknown villages as spoken instead of replacing them', () => {
-    expect(extractVillage('माझे गाव शिवनेरीवाडी आहे')).toEqual({ status: 'unmatched', raw: 'शिवनेरीवाडी' })
-    expect(extractVillage('my village is Kalamwadi')).toEqual({ status: 'unmatched', raw: 'Kalamwadi' })
+  it('keeps digits because official names can contain them (e.g. "Assi Kalan (283)")', () => {
+    expect(cleanVillageText('Assi Kalan 283')).toBe('assi kalan 283')
   })
-  it('rejects empty/numeric', () => {
-    expect(extractVillage('')).toEqual({ status: 'invalid' })
-    expect(extractVillage('12345')).toEqual({ status: 'invalid' })
+  it('rejects empty or absurdly long text', () => {
+    expect(cleanVillageText('')).toBeNull()
+    expect(cleanVillageText('x'.repeat(80))).toBeNull()
   })
 })
 

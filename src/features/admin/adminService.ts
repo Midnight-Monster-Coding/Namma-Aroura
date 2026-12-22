@@ -3,9 +3,10 @@ import type { ServiceRequest, MachineryType } from '../../types/request'
 import type { Equipment } from '../../types/equipment'
 import type { UserProfile } from '../../types/provider'
 import { MACHINERY } from '../../data/machineryCategories'
+import { placeOf, shortPlaceLabel } from '../location/place'
 import { monthKey, startOfDay, toISODate } from '../../utils/dateUtils'
 
-export const UNFULFILLED: ServiceRequest['status'][] = ['open', 'reviewing', 'quoted']
+export const UNFULFILLED: ServiceRequest['status'][] = ['open', 'quoted']
 
 export function computeMetrics(requests: ServiceRequest[], equipment: Equipment[], providers: UserProfile[], now: Date = new Date()) {
   const today = toISODate(startOfDay(now))
@@ -37,10 +38,16 @@ export function demandVsSupply(requests: ServiceRequest[], equipment: Equipment[
   })).filter((x) => x.demand > 0 || x.supply > 0)
 }
 
+/** Demand per place, keyed by LGD village code (never by name: names repeat across districts). */
 export function requestsByVillage(requests: ServiceRequest[]) {
-  const m = new Map<string, number>()
-  requests.filter((r) => r.status !== 'cancelled').forEach((r) => m.set(r.village, (m.get(r.village) ?? 0) + 1))
-  return [...m.entries()].map(([village, requests]) => ({ village, requests })).sort((a, b) => b.requests - a.requests)
+  const m = new Map<string, { village: string; requests: number }>()
+  requests.filter((r) => r.status !== 'cancelled').forEach((r) => {
+    const p = placeOf(r)
+    const key = p.villageListed ? `c${p.villageCode}` : `u${p.districtCode}:${p.subDistrictCode}:${p.villageName.trim().toLowerCase()}`
+    const cur = m.get(key) ?? { village: shortPlaceLabel(p), requests: 0 }
+    cur.requests += 1; m.set(key, cur)
+  })
+  return [...m.values()].sort((a, b) => b.requests - a.requests)
 }
 
 export function monthlyActivity(requests: ServiceRequest[], months = 6, now: Date = new Date()) {

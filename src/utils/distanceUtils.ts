@@ -1,5 +1,6 @@
 import type { LatLng } from '../types/request'
-import { findVillageByName } from '../data/villageData'
+import type { Place } from '../features/location/types'
+import { demoCentre } from '../features/location/place'
 
 /** Great-circle distance in km (haversine). */
 export function haversineKm(a: LatLng, b: LatLng): number {
@@ -12,15 +13,13 @@ export function haversineKm(a: LatLng, b: LatLng): number {
 }
 
 /**
- * Distance between two villages using the hand-maintained village-center dataset.
- * Returns null if either village is not in the dataset – callers must then fall back
- * to name-based matching and must NOT invent a distance.
+ * Distance between two places using the ONLY coordinates the project has (the demo's hand-entered, approximate
+ * village centres, keyed by LGD village code). Returns null when either place has no coordinates – callers must
+ * then rely on administrative matching (same village / sub-district / district) and must NOT invent a distance.
  */
-export function villageDistanceKm(a: string, b: string): number | null {
-  const va = findVillageByName(a)
-  const vb = findVillageByName(b)
-  if (!va || !vb) return null
-  return haversineKm({ lat: va.lat, lng: va.lng }, { lat: vb.lat, lng: vb.lng })
+export function placeDistanceKm(a: Place | null | undefined, b: Place | null | undefined): number | null {
+  const ca = demoCentre(a); const cb = demoCentre(b)
+  return ca && cb ? haversineKm(ca, cb) : null
 }
 
 export const isValidCoord = (p: LatLng | null | undefined): p is LatLng =>

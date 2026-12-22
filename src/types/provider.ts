@@ -1,3 +1,4 @@
+import type { Place, ServiceArea } from '../features/location/types'
 export type Role = 'provider' | 'admin'
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'suspended'
 
@@ -7,9 +8,14 @@ export interface UserProfile {
   email: string
   role: Role
   village: string
+  /** LGD home place (legacy documents may not have one) */
+  place?: Place | null
   businessName: string
   phoneNumber: string
+  /** legacy free-text service area */
   serviceArea: string
+  /** LGD service areas (district / sub-district / village) */
+  serviceAreas?: ServiceArea[]
   description: string
   approvalStatus: ApprovalStatus
   createdAt: number
@@ -21,7 +27,9 @@ export interface ProviderRegistrationInput {
   email: string
   password: string
   village: string
+  place: Place
   phoneNumber: string
   serviceArea: string
+  serviceAreas: ServiceArea[]
   description: string
 }

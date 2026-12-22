@@ -1,8 +1,9 @@
 rules_version = '2';
 
 // Namma Aroura security rules.
-// 1) Replace REPLACE_WITH_ADMIN_UID with the UID of your administrator account
-//    (Firebase console -> Authentication -> Users -> copy UID).
+// 1) Put your administrator's UID in the rules with:  npm run rules:set-admin -- <UID>
+//    (Firebase console -> Authentication -> Users -> copy UID).  `firebase deploy` runs
+//    scripts/check-rules.mjs first and REFUSES to deploy while REPLACE_WITH_ADMIN_UID is still here.
 // 2) Deploy with:  firebase deploy --only firestore:rules
 // There is intentionally NO catch-all "allow read, write: if true".
 
@@ -22,12 +23,33 @@ service cloud.firestore {
     }
     function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
 
+    // ---------- LGD place validation ----------
+    // Codes come from the Local Government Directory. Rules cannot read the static dataset, so they check the SHAPE
+    // (integers, bounded strings, listed <=> villageCode present); the app verifies the code chain against the dataset.
+    function validPlace(p) {
+      return p is map
+        && p.keys().hasAll(['stateCode','stateName','districtCode','districtName','subDistrictCode','subDistrictName','villageCode','villageName','villageListed'])
+        && p.keys().hasOnly(['stateCode','stateName','districtCode','districtName','subDistrictCode','subDistrictName','villageCode','villageName','villageNameLocal','villageListed'])
+        && p.stateCode is int && p.stateCode > 0 && p.districtCode is int && p.districtCode > 0 && p.subDistrictCode is int && p.subDistrictCode > 0
+        && p.stateName is string && p.stateName.size() > 0 && p.stateName.size() <= 120
+        && p.districtName is string && p.districtName.size() > 0 && p.districtName.size() <= 120
+        && p.subDistrictName is string && p.subDistrictName.size() > 0 && p.subDistrictName.size() <= 120
+        && p.villageName is string && p.villageName.size() >= 2 && p.villageName.size() <= 80
+        && (!('villageNameLocal' in p) || p.villageNameLocal == null || (p.villageNameLocal is string && p.villageNameLocal.size() <= 120))
+        && p.villageListed is bool
+        && ((p.villageListed == true && p.villageCode is int && p.villageCode > 0) || (p.villageListed == false && p.villageCode == null));
+    }
+    // service areas: bounded list (rules cannot loop over elements; the app validates each element)
+    function validAreas(a) { return a is list && a.size() <= 50; }
+
     // ---------- users (provider / admin profiles) ----------
     match /users/{userId} {
       allow read: if isAdmin() || (signedIn() && uid() == userId);
       // Self-registration is ONLY possible as a pending provider. Nobody can create an admin or approve themselves.
       allow create: if signedIn() && uid() == userId
-        && request.resource.data.keys().hasOnly(['uid','displayName','email','role','village','businessName','phoneNumber','serviceArea','description','approvalStatus','createdAt'])
+        && request.resource.data.keys().hasOnly(['uid','displayName','email','role','village','place','serviceAreas','businessName','phoneNumber','serviceArea','description','approvalStatus','createdAt'])
+        && (!('place' in request.resource.data) || validPlace(request.resource.data.place))
+        && (!('serviceAreas' in request.resource.data) || validAreas(request.resource.data.serviceAreas))
         && request.resource.data.uid == userId
         && request.resource.data.role == 'provider'
         && request.resource.data.approvalStatus == 'pending'
@@ -35,20 +57,25 @@ service cloud.firestore {
         && request.resource.data.createdAt == request.time;
       // Admin may change only the approval status; owners may edit descriptive fields only.
       allow update: if (isAdmin() && changed().hasOnly(['approvalStatus','updatedAt']))
-        || (signedIn() && uid() == userId && changed().hasOnly(['displayName','businessName','phoneNumber','village','serviceArea','description']));
+        || (signedIn() && uid() == userId && changed().hasOnly(['displayName','businessName','phoneNumber','village','place','serviceAreas','serviceArea','description'])
+            && (!('place' in request.resource.data) || validPlace(request.resource.data.place))
+            && (!('serviceAreas' in request.resource.data) || validAreas(request.resource.data.serviceAreas)));
       allow delete: if false;
     }
 
     // ---------- service requests ----------
     function validNewRequest(d) {
-      return d.keys().hasOnly(['farmerUid','farmerName','source','language','village','villageMatched','landmark','location',
+      return d.keys().hasOnly(['farmerUid','farmerName','source','language','place','placeReview','village','villageMatched','landmark','location',
                 'machineryType','operation','landArea','landUnit','requiredDate','dateNote','urgency','budgetAmount','budgetCurrency',
                 'notes','status','assignedProviderUid','assignedProviderName','providerQuoteAmount','providerQuoteMessage',
                 'declinedProviderUids','consentGiven','createdAt','updatedAt'])
         && d.farmerUid == uid()
         && d.source in ['browser_voice','manual_web']
-        && d.language in ['mr-IN','hi-IN','en-IN','kn-IN','bn-IN']
-        && d.village is string && d.village.size() >= 2 && d.village.size() <= 60
+        && d.language in ['en-IN','as-IN','bn-IN','brx-IN','doi-IN','gu-IN','hi-IN','kn-IN','ks-IN','kok-IN','mai-IN','ml-IN','mni-IN','mr-IN','ne-IN','or-IN','pa-IN','sa-IN','sat-IN','sd-IN','ta-IN','te-IN','ur-IN']
+        && validPlace(d.place)
+        && d.village is string && d.village == d.place.villageName && d.village.size() <= 60
+        && d.villageMatched == d.place.villageListed
+        && d.placeReview == (d.place.villageListed ? null : 'pending')
         && d.machineryType in ['tractor','rotavator','harvester','sprayer','seed_drill','thresher','cultivator','plough','water_tanker','other']
         && d.operation in ['ploughing','sowing','harvesting','spraying','land_preparation','transportation','irrigation','other']
         && d.landArea is number && d.landArea > 0 && d.landArea <= 500
@@ -73,8 +100,12 @@ service cloud.firestore {
       allow create: if signedIn() && validNewRequest(request.resource.data);
 
       allow update:
+        // Admin reviews a village the farmer reported as 'not listed'
+        if (isAdmin() && resource.data.get('placeReview', null) == 'pending'
+              && request.resource.data.placeReview in ['resolved','dismissed']
+              && changed().hasOnly(['placeReview','updatedAt']))
         // Farmer accepts a quotation
-        if (farmerOwns() && resource.data.status == 'quoted' && request.resource.data.status == 'accepted'
+        || (farmerOwns() && resource.data.status == 'quoted' && request.resource.data.status == 'accepted'
               && changed().hasOnly(['status','updatedAt']))
         // Farmer rejects a quotation -> request re-opens and that provider is excluded
         || (farmerOwns() && resource.data.status == 'quoted' && request.resource.data.status == 'open'
@@ -114,12 +145,17 @@ service cloud.firestore {
         && d.model is string && d.model.size() > 0 && d.model.size() <= 100
         && d.rateAmount is number && d.rateAmount >= 0 && d.rateAmount <= 1000000
         && d.rateUnit in ['acre','hour','day','trip']
-        && d.availabilityStatus in ['available','unavailable'];
+        && d.availabilityStatus in ['available','unavailable']
+        // LGD place + service areas. Legacy listings (no place yet) may still change availability, so these are
+        // checked when present; the create rule below REQUIRES them.
+        && (!('place' in d) || validPlace(d.place))
+        && (!('serviceAreas' in d) || validAreas(d.serviceAreas));
     }
     match /equipment/{equipmentId} {
       // any signed-in user (including anonymous farmers) can see approved providers' listings
       allow read: if signedIn() && (resource.data.ownerApproved == true || resource.data.ownerUid == uid() || isAdmin());
-      allow create: if isApprovedProvider() && validEquipment(request.resource.data) && request.resource.data.ownerApproved == true;
+      allow create: if isApprovedProvider() && validEquipment(request.resource.data) && request.resource.data.ownerApproved == true
+                    && ('place' in request.resource.data) && ('serviceAreas' in request.resource.data) && request.resource.data.serviceAreas.size() >= 1;
       allow update: if (isApprovedProvider() && resource.data.ownerUid == uid() && validEquipment(request.resource.data)
                         && request.resource.data.ownerApproved == resource.data.ownerApproved)
                     || (isAdmin() && changed().hasOnly(['ownerApproved','updatedAt']));
@@ -141,11 +177,8 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // ---------- village centres (admin-maintained reference data) ----------
-    match /villageCenters/{villageId} {
-      allow read: if signedIn();
-      allow write: if isAdmin();
-    }
+    // NOTE: the old /villageCenters collection was removed. Places now come from the static LGD files
+    // (public/data/locations), so nothing needs to be stored or read from Firestore for the village directory.
 
     // Anything not listed above is denied by default.
   }

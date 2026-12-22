@@ -25,6 +25,8 @@ export interface DataStore {
   /** Transactional "accept + quote". Throws StoreError('conflict') if another provider got there first. */
   submitQuote(requestId: string, provider: { uid: string; name: string }, amount: number, message: string | null): Promise<void>
   declineRequest(requestId: string, providerUid: string): Promise<void>
+  /** Admin only: mark an unlisted-village request as reviewed (resolved) or dismissed. */
+  reviewPlace(requestId: string, status: 'resolved' | 'dismissed'): Promise<void>
   respondToQuote(requestId: string, farmerUid: string, accept: boolean): Promise<void>
   updateServiceStatus(requestId: string, providerUid: string, status: Extract<RequestStatus, 'scheduled' | 'in_progress' | 'completed'>): Promise<void>
 

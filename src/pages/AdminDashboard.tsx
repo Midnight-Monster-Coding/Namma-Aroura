@@ -12,7 +12,7 @@ import { CategoryDemandChart, DemandSupplyChart, MonthlyChart, UrgencyChart, Vil
 import { computeMetrics, demandByCategory, demandVsSupply, monthlyActivity, requestsByVillage, urgencyDistribution } from '../features/admin/adminService'
 import { computeDemandGroups } from '../features/requests/demandGrouping'
 import { MACHINERY, machineryLabel, operationLabel, STATUS_LABEL } from '../data/machineryCategories'
-import { VILLAGES } from '../data/villageData'
+import { placeOf, shortPlaceLabel } from '../features/location/place'
 import { formatDate, formatDateTime } from '../utils/dateUtils'
 
 type Tab = 'overview' | 'requests' | 'providers' | 'machinery' | 'groups'
@@ -33,7 +33,7 @@ export default function AdminDashboard() {
 
   return (
     <div className="container page">
-      <PageHeader title="Admin / FPO dashboard" subtitle="Whole-network monitoring for Junnar Taluka" />
+      <PageHeader title="Admin / FPO dashboard" subtitle="Whole-network monitoring across all locations" />
       {IS_DEMO && hasSample && <Alert kind="warn"><strong>Sample data — not live field measurements.</strong> Figures include fictional demo records (marked “Sample”) plus anything you created in this browser.</Alert>}
       {error && <ErrorBox message={error} />}
       <Tabs label="Admin sections" value={tab} onChange={setTab} tabs={[
@@ -79,34 +79,60 @@ function Overview({ m, requests, equipment }: { m: ReturnType<typeof computeMetr
 }
 
 function Requests({ requests }: { requests: ServiceRequest[] }) {
-  const [village, setVillage] = useState('')
+  const [stateC, setStateC] = useState(0)
+  const [districtC, setDistrictC] = useState(0)
+  const [subC, setSubC] = useState(0)
+  const [villageKey, setVillageKey] = useState('')
   const [machinery, setMachinery] = useState<'' | MachineryType>('')
   const [urgency, setUrgency] = useState<'' | Urgency>('')
   const [status, setStatus] = useState<'' | RequestStatus | 'unfulfilled'>('')
   const [cancel, setCancel] = useState<ServiceRequest | null>(null)
   const [err, setErr] = useState<string | null>(null)
-  const villages = [...new Set(requests.map((r) => r.village))].sort()
-  const rows = requests.filter((r) => (!village || r.village === village) && (!machinery || r.machineryType === machinery) && (!urgency || r.urgency === urgency) && (!status || (status === 'unfulfilled' ? ['open', 'reviewing', 'quoted'].includes(r.status) : r.status === status))).sort((a, b) => b.createdAt - a.createdAt)
+  // filter options are built from the places that actually appear in requests (all keyed by LGD codes)
+  const places = requests.map((r) => placeOf(r))
+  const uniq = <T,>(xs: T[], key: (x: T) => string) => [...new Map(xs.map((x) => [key(x), x])).values()]
+  const states = uniq(places, (p) => String(p.stateCode)).sort((a, b) => a.stateName.localeCompare(b.stateName))
+  const districts = uniq(places.filter((p) => !stateC || p.stateCode === stateC), (p) => String(p.districtCode)).sort((a, b) => a.districtName.localeCompare(b.districtName))
+  const subs = uniq(places.filter((p) => (!stateC || p.stateCode === stateC) && (!districtC || p.districtCode === districtC)), (p) => String(p.subDistrictCode)).sort((a, b) => a.subDistrictName.localeCompare(b.subDistrictName))
+  const vKey = (p: ReturnType<typeof placeOf>) => (p.villageListed ? `c${p.villageCode}` : `u${p.subDistrictCode}:${p.villageName.toLowerCase()}`)
+  const vills = uniq(places.filter((p) => (!subC || p.subDistrictCode === subC) && (!districtC || p.districtCode === districtC) && (!stateC || p.stateCode === stateC)), vKey).sort((a, b) => a.villageName.localeCompare(b.villageName))
+  const inPlace = (r: ServiceRequest) => { const p = placeOf(r); return (!stateC || p.stateCode === stateC) && (!districtC || p.districtCode === districtC) && (!subC || p.subDistrictCode === subC) && (!villageKey || vKey(p) === villageKey) }
+  const pending = requests.filter((r) => r.placeReview === 'pending')
+  const reviewPlace = async (r: ServiceRequest, st: 'resolved' | 'dismissed') => { try { await store.reviewPlace(r.id, st) } catch (e) { setErr((e as Error).message) } }
+  const rows = requests.filter((r) => inPlace(r) && (!machinery || r.machineryType === machinery) && (!urgency || r.urgency === urgency) && (!status || (status === 'unfulfilled' ? ['open', 'quoted'].includes(r.status) : r.status === status))).sort((a, b) => b.createdAt - a.createdAt)
   const doCancel = async () => { if (!cancel) return; try { await store.cancelRequest(cancel.id, { uid: 'admin', role: 'admin' }) } catch (e) { setErr((e as Error).message) } setCancel(null) }
   return (
     <div className="stack">
       {err && <ErrorBox message={err} />}
       <div className="form-grid">
-        <div className="field"><label htmlFor="fv">Village</label><select id="fv" value={village} onChange={(e) => setVillage(e.target.value)}><option value="">All</option>{villages.map((v) => <option key={v}>{v}</option>)}</select></div>
+        <div className="field"><label htmlFor="fst">State / UT</label><select id="fst" value={stateC} onChange={(e) => { setStateC(Number(e.target.value)); setDistrictC(0); setSubC(0); setVillageKey('') }}><option value={0}>All</option>{states.map((p) => <option key={p.stateCode} value={p.stateCode}>{p.stateName}</option>)}</select></div>
+        <div className="field"><label htmlFor="fdi">District</label><select id="fdi" value={districtC} onChange={(e) => { setDistrictC(Number(e.target.value)); setSubC(0); setVillageKey('') }}><option value={0}>All</option>{districts.map((p) => <option key={p.districtCode} value={p.districtCode}>{p.districtName}</option>)}</select></div>
+        <div className="field"><label htmlFor="fsd">Sub-district</label><select id="fsd" value={subC} onChange={(e) => { setSubC(Number(e.target.value)); setVillageKey('') }}><option value={0}>All</option>{subs.map((p) => <option key={p.subDistrictCode} value={p.subDistrictCode}>{p.subDistrictName}</option>)}</select></div>
+        <div className="field"><label htmlFor="fv">Village</label><select id="fv" value={villageKey} onChange={(e) => setVillageKey(e.target.value)}><option value="">All</option>{vills.map((p) => <option key={vKey(p)} value={vKey(p)}>{p.villageName}{p.villageListed ? '' : ' (unlisted)'}</option>)}</select></div>
         <div className="field"><label htmlFor="fm">Machinery</label><select id="fm" value={machinery} onChange={(e) => setMachinery(e.target.value as MachineryType | '')}><option value="">All</option>{MACHINERY.map((m) => <option key={m.id} value={m.id}>{m.label['en-IN']}</option>)}</select></div>
         <div className="field"><label htmlFor="fu">Urgency</label><select id="fu" value={urgency} onChange={(e) => setUrgency(e.target.value as Urgency | '')}><option value="">All</option><option value="normal">Normal</option><option value="high">Urgent</option><option value="emergency">Emergency</option></select></div>
-        <div className="field"><label htmlFor="fs">Status</label><select id="fs" value={status} onChange={(e) => setStatus(e.target.value as RequestStatus | 'unfulfilled' | '')}><option value="">All</option><option value="unfulfilled">Unfulfilled (open / reviewing / quoted)</option>{Object.entries(STATUS_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+        <div className="field"><label htmlFor="fs">Status</label><select id="fs" value={status} onChange={(e) => setStatus(e.target.value as RequestStatus | 'unfulfilled' | '')}><option value="">All</option><option value="unfulfilled">Unfulfilled (open / quoted)</option>{Object.entries(STATUS_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
       </div>
+      {pending.length > 0 && (
+        <div className="card flat">
+          <h3 style={{ marginTop: 0 }}>Villages not in the official list – needs review ({pending.length})</h3>
+          <p className="small muted">The farmer typed a village that is not in the LGD directory. Check it, then mark it reviewed. These requests are never pooled with other villages by name alone.</p>
+          <ul style={{ paddingLeft: 18, margin: 0 }}>{pending.map((r) => (
+            <li key={r.id} style={{ marginBottom: 8 }}><strong>{r.village}</strong> – {shortPlaceLabel(placeOf(r)).replace(r.village, '').trim()} · {machineryLabel(r.machineryType)}{' '}
+              <button className="btn sm" onClick={() => reviewPlace(r, 'resolved')}>Mark reviewed</button>{' '}
+              <button className="btn sm secondary" onClick={() => reviewPlace(r, 'dismissed')}>Dismiss</button></li>))}</ul>
+        </div>
+      )}
       <p className="muted small">{rows.length} of {requests.length} requests</p>
       {rows.length === 0 ? <Empty title="No requests match these filters" /> : (
         <div className="table-wrap"><table>
           <thead><tr><th>Submitted</th><th>Machinery / work</th><th>Village</th><th>Land</th><th>Needed</th><th>Priority</th><th>Status</th><th>Provider</th><th>Via</th><th /></tr></thead>
           <tbody>{rows.map((r) => (
             <tr key={r.id}>
-              <td>{formatDateTime(r.createdAt)} {r.isDemo && <DemoTag />}</td><td><strong>{machineryLabel(r.machineryType)}</strong><br />{operationLabel(r.operation)}</td><td>{r.village}</td><td>{landText(r)}</td><td>{formatDate(r.requiredDate)}</td>
+              <td>{formatDateTime(r.createdAt)} {r.isDemo && <DemoTag />}</td><td><strong>{machineryLabel(r.machineryType)}</strong><br />{operationLabel(r.operation)}</td><td>{shortPlaceLabel(placeOf(r))}{!r.villageMatched && <span className="badge demo"> unlisted</span>}</td><td>{landText(r)}</td><td>{formatDate(r.requiredDate)}</td>
               <td><UrgencyBadge urgency={r.urgency} /></td><td><StatusBadge status={r.status} /></td><td>{r.assignedProviderName ?? '—'}{r.providerQuoteAmount != null && <><br />₹{r.providerQuoteAmount.toLocaleString('en-IN')}</>}</td>
               <td>{r.source === 'browser_voice' ? 'Voice' : 'Form'}</td>
-              <td>{['open', 'reviewing', 'quoted', 'accepted', 'scheduled'].includes(r.status) && <button className="btn sm secondary danger" onClick={() => setCancel(r)}>Cancel</button>}</td>
+              <td>{['open', 'quoted', 'accepted', 'scheduled'].includes(r.status) && <button className="btn sm secondary danger" onClick={() => setCancel(r)}>Cancel</button>}</td>
             </tr>))}</tbody>
         </table></div>
       )}
@@ -130,7 +156,7 @@ function Providers({ providers, equipment }: { providers: UserProfile[]; equipme
         <tbody>{rows.map((p) => (
           <tr key={p.uid}>
             <td><strong>{p.businessName}</strong> {p.isDemo && <DemoTag />}<br /><span className="muted small">{p.displayName} · {p.email}</span></td>
-            <td>{p.village}<br /><span className="muted small">{p.serviceArea}</span></td><td>{p.phoneNumber}</td>
+            <td>{p.place ? shortPlaceLabel(p.place) : p.village}<br /><span className="muted small">{(p.serviceAreas?.length ?? 0) > 0 ? `${p.serviceAreas!.length} service area(s)` : p.serviceArea}</span></td><td>{p.phoneNumber}</td>
             <td>{equipment.filter((e) => e.ownerUid === p.uid).length} listings</td>
             <td><span className={`badge ${p.approvalStatus === 'approved' ? 'ok' : p.approvalStatus === 'pending' ? 'warn' : 'bad'}`}>{p.approvalStatus}</span></td>
             <td><div className="row" style={{ gap: 6 }}>

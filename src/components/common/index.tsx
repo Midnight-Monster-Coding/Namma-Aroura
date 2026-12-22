@@ -4,7 +4,7 @@ import type { RequestStatus, Urgency } from '../../types/request'
 import { STATUS_LABEL } from '../../data/machineryCategories'
 
 const STATUS_ICON: Record<RequestStatus, ReactNode> = {
-  open: <Circle size={13} />, reviewing: <Search size={13} />, quoted: <Handshake size={13} />, accepted: <CheckCircle2 size={13} />,
+  open: <Circle size={13} />, quoted: <Handshake size={13} />, accepted: <CheckCircle2 size={13} />,
   scheduled: <CalendarCheck size={13} />, in_progress: <Wrench size={13} />, completed: <CheckCircle2 size={13} />, cancelled: <XCircle size={13} />,
 }
 /** Status is always icon + text (never colour alone). */

@@ -1,6 +1,8 @@
 import type { MachineryType, Operation, Urgency, RequestStatus, Language } from '../types/request'
 
-type L3 = Record<Language, string>
+/** Labels exist for some languages only; everything else falls back to English (never to another Indian language). */
+export type L3 = Partial<Record<Language, string>> & { 'en-IN': string }
+export const pickLabel = (l: L3, lang: Language): string => l[lang] ?? l['en-IN']
 
 export const MACHINERY: { id: MachineryType; label: L3; operations: Operation[] }[] = [
   { id: 'tractor', label: { 'en-IN': 'Tractor', 'mr-IN': 'ट्रॅक्टर', 'hi-IN': 'ट्रैक्टर', 'kn-IN': 'ಟ್ರ್ಯಾಕ್ಟರ್', 'bn-IN': 'ট্র্যাক্টর' }, operations: ['ploughing', 'land_preparation', 'transportation', 'sowing', 'irrigation', 'other'] },
@@ -34,7 +36,6 @@ export const URGENCY: { id: Urgency; label: L3 }[] = [
 
 export const STATUS_LABEL: Record<RequestStatus, string> = {
   open: 'Open',
-  reviewing: 'Provider reviewing',
   quoted: 'Quote received',
   accepted: 'Accepted',
   scheduled: 'Service scheduled',
@@ -44,8 +45,8 @@ export const STATUS_LABEL: Record<RequestStatus, string> = {
 }
 
 export const machineryLabel = (id: MachineryType, lang: Language = 'en-IN') =>
-  MACHINERY.find((m) => m.id === id)?.label[lang] ?? id
+  pickLabel(MACHINERY.find((m) => m.id === id)?.label ?? { 'en-IN': id }, lang)
 export const operationLabel = (id: Operation, lang: Language = 'en-IN') =>
-  OPERATIONS.find((o) => o.id === id)?.label[lang] ?? id
+  pickLabel(OPERATIONS.find((o) => o.id === id)?.label ?? { 'en-IN': id }, lang)
 export const urgencyLabel = (id: Urgency, lang: Language = 'en-IN') =>
-  URGENCY.find((u) => u.id === id)?.label[lang] ?? id
+  pickLabel(URGENCY.find((u) => u.id === id)?.label ?? { 'en-IN': id }, lang)

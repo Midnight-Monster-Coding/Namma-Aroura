@@ -3,6 +3,8 @@ import { FlaskConical, Map as MapIcon, Mic, Sprout, Tractor, ShieldCheck, LogOut
 import { IS_DEMO } from '../../services/config'
 import { backend } from '../../services/repositories'
 import { useStaff } from '../../app/AuthContext'
+import { useI18n } from '../../i18n/I18nProvider'
+import { LanguageSelect } from '../common/LanguageSelect'
 
 const Logo = () => (
   <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#d99a35" /><path d="M14 44c10-2 18-10 20-26 8 4 14 12 12 22-2 8-10 12-18 10" fill="none" stroke="#18372B" strokeWidth="5" strokeLinecap="round" strokeLinejoin="round" /><path d="M14 44c6-6 12-10 20-14" fill="none" stroke="#18372B" strokeWidth="4" strokeLinecap="round" /></svg>
@@ -12,6 +14,7 @@ export function AppLayout() {
   const { pathname } = useLocation()
   const staff = useStaff()
   const voice = pathname.startsWith('/voice-request')
+  const { lang, setLang } = useI18n()
   return (
     <>
       <a href="#main" className="sr-only">Skip to content</a>
@@ -24,6 +27,7 @@ export function AppLayout() {
             <NavLink to="/admin"><ShieldCheck size={18} /> Admin / FPO</NavLink>
             <NavLink to="/map"><MapIcon size={18} /> Map</NavLink>
             <NavLink to="/voice-request"><Mic size={18} /> Talk</NavLink>
+            <span className="nav-lang"><LanguageSelect value={lang} onChange={setLang} showCaps={false} id="nav-lang" /></span>
             {staff.user && <a href="#logout" onClick={(e) => { e.preventDefault(); staff.logout() }}><LogOut size={18} /> Sign out</a>}
           </nav>
         </div>
@@ -40,7 +44,7 @@ export function AppLayout() {
       {!voice && (
         <footer className="site-footer">
           <div className="container">
-            Namma Aroura prototype for Junnar Taluka, Pune. Voice requests run in your <strong>browser</strong> (Web Speech API) — this is not a telephone line. Built on free tiers only; Firebase Spark, Cloudflare Pages and OpenStreetMap have usage limits.
+            Namma Aroura prototype for India. Voice requests run in your <strong>browser</strong> (microphone recording, with Gemini AI or your browser’s speech service) — this is not a telephone line. Built on free tiers only: Firebase Spark, the Gemini free tier and OpenStreetMap all have usage limits.
             Map data © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors.
           </div>
         </footer>

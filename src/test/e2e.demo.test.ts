@@ -1,3 +1,4 @@
+import { legacyNameToPlace } from '../data/legacyJunnar'
 import { describe, it, expect } from 'vitest'
 import { createDemoBackend, memoryStorage } from '../services/repositories/demoStore'
 import { answer, start, toRequestInput } from '../features/voice/ConversationEngine'
@@ -6,6 +7,7 @@ import { computeDemandGroups } from '../features/requests/demandGrouping'
 import { DEMO_PROVIDER, DEMO_ADMIN } from '../data/demoData'
 import type { ServiceRequest } from '../types/request'
 import type { Equipment } from '../types/equipment'
+import { AREA, CTX } from './fixtures'
 import { StoreError } from '../services/repositories/types'
 
 const NOW = new Date(2026, 11, 17, 10, 0, 0)
@@ -16,10 +18,10 @@ describe('end-to-end scenario (demo mode): Marathi voice request -> farmer -> pr
     const { store, auth } = createDemoBackend(memoryStorage(), () => NOW)
 
     // 1. scripted Marathi conversation (answers are what the speech adapter would return)
-    let t = start('mr-IN')
-    for (const a of ['मराठी', 'जुन्नर', 'ट्रॅक्टर पाहिजे', 'नांगरणी', 'दीड एकर', 'उद्या', 'तातडीची', 'माहित नाही', 'नको']) t = answer(t.session, a, NOW)
+    let t = start('mr-IN', AREA)
+    for (const a of ['जुन्नर', 'ट्रॅक्टर पाहिजे', 'नांगरणी', 'दीड एकर', 'उद्या', 'तातडीची', 'माहित नाही', 'नको']) t = answer(t.session, a, NOW, CTX)
     expect(t.kind).toBe('confirm')
-    t = answer(t.session, 'हो', NOW)
+    t = answer(t.session, 'हो', NOW, CTX)
     expect(t.kind).toBe('ready')
 
     // 2. submit through the SAME service the manual form uses
@@ -73,7 +75,7 @@ describe('end-to-end scenario (demo mode): Marathi voice request -> farmer -> pr
 
   it('rejecting a quote re-opens the request and excludes that provider', async () => {
     const { store } = createDemoBackend(memoryStorage(), () => NOW)
-    const input = { source: 'manual_web', language: 'en-IN', farmerName: null, village: 'Junnar', villageMatched: true, machineryType: 'tractor', operation: 'ploughing', landArea: 1, landUnit: 'acre', requiredDate: '2026-12-20', urgency: 'normal', budgetAmount: null, consentGiven: true } as const
+    const input = { source: 'manual_web', language: 'en-IN', farmerName: null, village: 'Junnar', villageMatched: true, place: legacyNameToPlace('Junnar'), machineryType: 'tractor', operation: 'ploughing', landArea: 1, landUnit: 'acre', requiredDate: '2026-12-20', urgency: 'normal', budgetAmount: null, consentGiven: true } as const
     const r = await store.createRequest({ ...input }, 'f-x')
     await store.submitQuote(r.id, { uid: DEMO_PROVIDER.uid, name: 'Patil' }, 1000, null)
     await store.respondToQuote(r.id, 'f-x', false)
