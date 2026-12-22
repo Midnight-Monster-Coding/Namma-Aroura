@@ -135,7 +135,8 @@ export function useVoiceConversation(initialLanguage: Language = 'en-IN', deps: 
   async function listenBrowser(id: number) {
     const loc = browserSttLocale(sessionRef.current.language)
     if (!loc) { setManualOpen(true); return }
-    setMicActive(true); setInterim(''); setError(null)
+    setMicActive(false); setInterim(''); setError(null)
+    adapter.onListening = () => { if (id === run.current) setMicActive(true) }
     let text: string
     try {
       text = await adapter.listen(loc)
@@ -159,7 +160,18 @@ export function useVoiceConversation(initialLanguage: Language = 'en-IN', deps: 
     }
     if (id !== run.current) return
     setMicActive(false); setInterim(''); netFails.current = 0
-    await handleText(text, id, false)
+    await handleText(bestGuess(text, adapter.alternatives), id, false)
+  }
+
+  /** The first guess that answers the current question. Never used to confirm and submit. */
+  function bestGuess(first: string, others: string[]) {
+    const s = sessionRef.current
+    if (s.step === 'confirm') return first
+    const understood = (text: string) => {
+      const next = answer(s, text, new Date(), ctx())
+      return next.kind !== 'retry' && next.session.step !== 'villageConfirm'
+    }
+    return [first, ...others].find(understood) ?? first
   }
 
   /* ---------------- Gemini recording path ---------------- */

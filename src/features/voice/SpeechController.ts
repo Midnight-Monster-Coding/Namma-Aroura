@@ -49,6 +49,10 @@ export class BrowserSpeechAdapter implements SpeechAdapter {
   voices: SpeechSynthesisVoice[] = []
   /** called with interim (not yet final) text while the farmer is speaking */
   onInterim: ((t: string) => void) | null = null
+  /** other guesses for the last utterance, best first */
+  alternatives: string[] = []
+  /** fires when the recogniser is really open, so the UI never says "listening" too early */
+  onListening: (() => void) | null = null
   private rec: Recognition | null = null
   private recReject: ((e: SpeechError) => void) | null = null
   private speakResolve: (() => void) | null = null
@@ -109,7 +113,10 @@ export class BrowserSpeechAdapter implements SpeechAdapter {
     return new Promise<string>((resolve, reject) => {
       const rec = new Ctor()
       this.rec = rec
-      rec.lang = language; rec.continuous = false; rec.interimResults = true; rec.maxAlternatives = 1
+      rec.lang = language; rec.continuous = false; rec.interimResults = true; rec.maxAlternatives = 3
+      rec.onstart = () => this.onListening?.()
+      this.alternatives = []
+      let lastInterim = ''
       let finalText = ''
       let heard = false
       let settled = false
@@ -122,9 +129,13 @@ export class BrowserSpeechAdapter implements SpeechAdapter {
         let interim = ''
         for (let i = e.resultIndex; i < e.results.length; i++) {
           const r = e.results[i]
-          if (r.isFinal) finalText += r[0].transcript + ' '
-          else interim += r[0].transcript
+          if (r.isFinal) {
+            finalText += r[0].transcript + ' '
+            const many = r as unknown as ArrayLike<{ transcript: string }>
+            for (let k = 1; k < (many.length || 0); k++) this.alternatives.push(many[k].transcript.trim())
+          } else interim += r[0].transcript
         }
+        lastInterim = interim
         heard = true
         this.onInterim?.((finalText + interim).trim())
       }
@@ -133,7 +144,8 @@ export class BrowserSpeechAdapter implements SpeechAdapter {
         error = new SpeechError(map[e.error] ?? 'unknown', e.error)
       }
       rec.onend = () => settle(() => {
-        const text = finalText.trim()
+        // some phones end without ever marking the words "final": keep what was heard
+        const text = (finalText + lastInterim).trim()
         if (text) resolve(text)
         else reject(error ?? new SpeechError('no-speech'))
       })

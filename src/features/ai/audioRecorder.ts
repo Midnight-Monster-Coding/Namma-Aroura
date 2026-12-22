@@ -52,7 +52,7 @@ export class AudioRecorder {
       ctx.createMediaStreamSource(stream).connect(analyser)
       const buf = new Float32Array(analyser.fftSize)
       const begun = Date.now()
-      let floor = 0.02, voiced = 0, lastVoice = 0
+      let floor = 0.01, peak = 0, voiced = 0, lastVoice = 0
       onStart?.()
       timer = setInterval(() => {
         if (!this.active) return
@@ -60,7 +60,9 @@ export class AudioRecorder {
         const rms = Math.sqrt(buf.reduce((s, x) => s + x * x, 0) / buf.length)
         floor = Math.min(floor, Math.max(rms, 0.003))
         const now = Date.now()
-        if (rms > Math.min(0.06, Math.max(0.015, floor * 3))) { voiced++; lastVoice = now }
+        peak = Math.max(peak, rms)
+        // quiet voices count; once someone has spoken, anything far below their level is background noise
+        if (rms > Math.max(Math.min(0.04, Math.max(0.008, floor * 2.5)), peak * 0.2)) { voiced++; lastVoice = now }
         if (voiced >= 3) { if (now - lastVoice >= silenceMs) this.stopSilently() }
         else if (now - begun >= noSpeechMs) { silent = true; this.cancel() }
       }, 100)
@@ -81,7 +83,7 @@ export class AudioRecorder {
     this.dispose()
     this.cancelled = false
     const gen = this.gen
-    try { this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } }) } catch (e) { throw toAiError(e) }
+    try { this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }) } catch (e) { throw toAiError(e) }
     if (gen !== this.gen) { this.release(); throw new AiError('aborted') } // cancelled while the mic was opening
     this.chunks = []
     const rec = new MediaRecorder(this.stream, { mimeType: mime, audioBitsPerSecond: 32_000 })

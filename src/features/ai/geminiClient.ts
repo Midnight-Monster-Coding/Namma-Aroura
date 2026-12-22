@@ -26,7 +26,7 @@ export async function generateJson(opts: { system: string; prompt: string; audio
   const model = s.getGenerativeModel(await ai(), {
     model: AI_CONFIG.interpretModel,
     systemInstruction: opts.system,
-    generationConfig: { temperature: 0, maxOutputTokens: 400, responseMimeType: 'application/json', responseJsonSchema: RESPONSE_JSON_SCHEMA as unknown as Record<string, unknown> },
+    generationConfig: { temperature: 0, maxOutputTokens: 2048, responseMimeType: 'application/json', responseJsonSchema: RESPONSE_JSON_SCHEMA as unknown as Record<string, unknown> },
   })
   // this SDK version discriminates parts with a `type` field
   const parts: Array<import('firebase/ai').Part> = []
